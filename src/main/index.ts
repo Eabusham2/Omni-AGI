@@ -236,6 +236,8 @@ import { createNativeComputeMeasurementCollector } from "./nativeComputeMeasurem
 import { BuildResourceSelectionStore } from "./buildResourceSelections";
 import { BuildInitializationCoordinator } from "./buildInitializationCoordinator";
 import { MobileGateway } from "./mobileGateway";
+import { IdeSessionBridge } from "./ideSessionBridge";
+import { publishHostDesktopChatResultWithRecovery } from "./chatOutputDesktopSink";
 import { SecureSecretStore } from "./secureSecretStore";
 import { ApiTeacherTrainingService } from "./teacherTraining";
 import { McpClientService } from "./mcpClient";
@@ -3101,6 +3103,50 @@ async function bootstrap(): Promise<void> {
     { native: nativeAgents, helper: externalAgents, createFork: createCompanionFork }
   );
   mobileGateway.attachBrainSettings(brainSettings);
+  mobileGateway.attachIdeSessionBridge(new IdeSessionBridge({
+    product: app.getName(), version: app.getVersion(), root: repository.root, actions,
+    readyBrain: async brainId => {
+      service.requireRuntimeAdmissionOpen(); portableWorkspace.assertRuntimeAllowed();
+      const brain = await repository.get(brainId);
+      if (brain.readiness.state !== "ready" || jobs.isInitializing(brainId)) throw new Error("Finish initial learning in the app before opening this IDE session.");
+      return brain;
+    },
+    dispatch: async request => {
+      service.requireRuntimeAdmissionOpen(); portableWorkspace.assertRuntimeAllowed();
+      await clock.clearSelfWait?.(request.brainId);
+      const result = await actions.sendIdeTurn(request.brainId, request.input, request.turnId, request.replacesTurnId);
+      await publishHostDesktopChatResultWithRecovery(() => mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents : undefined,
+        result, service, notice => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(IPC.chat.outputRecovery, notice); });
+    },
+    pause: (brainId, turnId) => service.pauseInstanceTurn(brainId, turnId),
+    bestWork: request => service.steerBestWork(request),
+    workspaces: {
+      approve: async (review, authority) => {
+        const window = mainWindow;
+        if (!window || window.isDestroyed() || !window.isVisible() || quitCleanupInProgress) return false;
+        await authority.assertCurrent();
+        const decision = await dialog.showMessageBox(window, { type: "question", title: `${app.getName()} — IDE workspace`,
+          message: `Connect ${review.label} to this brain?`,
+          detail: `${review.deviceName}\n${review.url}\n\nThis saves a connection only for the selected brain. The IDE can expose files, diagnostics, edits and terminal tools. New tools start at Ask; existing tool permissions and fork limits remain enforced.`,
+          buttons: ["Cancel", "Connect workspace"], cancelId: 0, defaultId: 0, noLink: true });
+        await authority.assertCurrent(); return decision.response === 1;
+      },
+      list: brainId => mcp.list(brainId),
+      add: async (request, assertCurrent) => {
+        service.requireRuntimeAdmissionOpen(); portableWorkspace.assertRuntimeAllowed(); await assertCurrent();
+        const current = await mcp.settingsSnapshot(request.brainId);
+        return mcp.add(request, { brainId: request.brainId, settingsSha256: current.expectedSettingsSha256, assertCurrent });
+      },
+      remove: async (brainId, serverId, assertCurrent, expected) => {
+        service.requireRuntimeAdmissionOpen(); portableWorkspace.assertRuntimeAllowed(); await assertCurrent();
+        const current = await mcp.settingsSnapshot(brainId), row = current.servers.find(server => server.id === serverId);
+        if (row && (!expected || row.scope !== "instance" || row.endpoint !== expected.url || row.label !== expected.label))
+          throw new Error("This IDE registration changed outside the reviewed owner.");
+        return mcp.remove(brainId, serverId, { brainId, settingsSha256: current.expectedSettingsSha256, assertCurrent });
+      },
+      permissions: brainId => service.listToolPermissions(brainId)
+    }
+  }));
   mobileGateway.attachCompanionSavedConnectionReview({
     inspect: mcp.inspectCompanionSavedConnection.bind(mcp),
     reconnect: (brainId, serverId, revision, guard) => {

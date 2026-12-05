@@ -62,6 +62,7 @@ import type { FullMergeProgress } from "../shared/fullMerge";
 import type { HostActionOriginAuthority } from "../shared/hostActionAuthority";
 import type { EvolutionController } from "./evolutionController";
 import { checkedMobileEvolutionRequest } from "./mobileEvolution";
+import { IdeSessionError, type IdeSessionBridge } from "./ideSessionBridge";
 import { checkedMobileAgentCommand, mobileAgentJob, mobileHelper, mobileNativeAgent, mobileNativeMergeReview, recentMobileAgentRows, type MobileAgentsHost } from "./mobileAgents";
 import type { CompanionNativeMergePreview } from "./nativeAgentCoordinator";
 import { appendCompanionAuthorizedSpillDirectories, checkedCompanionStorageChange, companionStorageReview, requireExactCompanionStoragePlan,
@@ -442,6 +443,12 @@ function localBaseUrls(
  * ChatActionController; it never instantiates or copies a model.
  */
 export class MobileGateway {
+  private ideSessionBridge?: IdeSessionBridge;
+
+  attachIdeSessionBridge(bridge: IdeSessionBridge): void {
+    if (this.ideSessionBridge) throw new Error("The IDE session bridge is already attached.");
+    this.ideSessionBridge = bridge;
+  }
   private readonly agentPairings = new Map<string, AbortController>();
   private readonly forkReviews = new Map<string, { id: string; brainId: string; expiresAt: number }>();
   private readonly nativeMergeReviews = new Map<string, { id: string; expiresAt: number; review: CompanionNativeMergePreview }>();
@@ -683,7 +690,7 @@ export class MobileGateway {
     const handler = (request: IncomingMessage, response: ServerResponse): void => {
       void this.handle(request, response).catch((error: unknown) => {
         if (response.destroyed || response.writableEnded) return;
-        const status = error instanceof HttpError || error instanceof CompanionObservationError ||
+        const status = error instanceof HttpError || error instanceof IdeSessionError || error instanceof CompanionObservationError ||
           error instanceof CompanionMediaError ? error.status : 500;
         jsonResponse(response, status, {
           error: status === 500 ? "The mobile gateway could not complete this request." : asErrorMessage(error)
@@ -2694,6 +2701,19 @@ export class MobileGateway {
       return;
     }
     const { device } = await this.authenticate(request, response, browserOrigin);
+    if (path === "/v1/ide/capabilities" || /^\/v1\/brains\/[^/]+\/ide(?:\/|$)/.test(path)) {
+      // Native pairings explicitly share the app's session. This is NOT an
+      // ownership bypass for existing browser/mobile companion routes.
+      if (browser || !this.ideSessionBridge) throw new HttpError(404, "IDE connections are unavailable on this connection.");
+      const pairing = this.agentPairing(device.id);
+      await this.ideSessionBridge.handle(request, response, url, { deviceId: device.id, deviceName: device.name,
+        signal: pairing.signal, assertCurrent: async () => {
+          pairing.signal.throwIfAborted();
+          if (!requestServer || this.server !== requestServer || !this.devices.includes(device))
+            throw new HttpError(401, "This IDE pairing is no longer valid.");
+        } });
+      return;
+    }
     if (request.method === "GET" && path === "/v1/session") {
       jsonResponse(response, 200, { schemaVersion: 1 });
       return;

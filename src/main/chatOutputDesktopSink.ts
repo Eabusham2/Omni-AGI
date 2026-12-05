@@ -5,6 +5,7 @@ import { checkedChatOutputDesktopReceipt, type ChatOutputDesktopReceipt, type Ch
 import { MainChatResultCustody, chatOutputCustodyFor } from "./chatOutputCustody";
 import { HostReceiveRamLease } from "./sharedResourceRegistry";
 import { publicMediaSelectionResult } from "./taskMediaPresentation";
+import { IPC } from "../shared/ipc";
 
 const issuance = {}, sinks = new WeakSet<ChatOutputDesktopSink>(), publications = new WeakSet<ChatOutputDesktopPublication>();
 // Pending/uncertain copies remain strongly owned. Retired ACK retries use a
@@ -145,7 +146,7 @@ export class ChatOutputDesktopPublication {
   #returning = false;
   #payload?: ChatOutputDesktopEnvelope;
   private constructor(key: object, private readonly result: ChatResult, private readonly custody: MainChatResultCustody,
-    private readonly sink: ChatOutputDesktopSink, private readonly kind: "stream" | "terminal") {
+    private readonly sink: ChatOutputDesktopSink, private readonly kind: "stream" | "terminal" | "host-terminal") {
     if (key !== issuance || !sinks.has(sink)) throw new Error("Desktop publication requires its actual admitted sink.");
     publications.add(this);
   }
@@ -173,9 +174,42 @@ export class ChatOutputDesktopPublication {
     const publication = new ChatOutputDesktopPublication(issuance, result, custody, sink, "stream");
     custody.attachDesktopPublication(publication); return publication;
   }
+  /** Main-initiated chat has a real desktop actor but no renderer invocation. */
+  static async issueHost(sender: WebContents, result: ChatResult, custody: MainChatResultCustody): Promise<ChatOutputDesktopPublication> {
+    let entries = terminalPreparations.get(result);
+    if (!entries) { entries = new WeakMap(); terminalPreparations.set(result, entries); }
+    let operation = entries.get(sender);
+    if (!operation) {
+      operation = (async () => {
+        const sink = await ChatOutputDesktopSink.issueStream(sender, result, custody);
+        const publication = new ChatOutputDesktopPublication(issuance, result, custody, sink, "host-terminal");
+        custody.attachDesktopPublication(publication); return publication;
+      })();
+      entries.set(sender, operation);
+    }
+    let publication: ChatOutputDesktopPublication;
+    try { publication = await operation; }
+    catch (error) { if (entries.get(sender) === operation) entries.delete(sender); throw error; }
+    if (publication.kind !== "host-terminal" || publication.result !== result || publication.custody !== custody)
+      throw new Error("Host terminal output belongs to another actual producer.");
+    if (!publication.#closed) publication.sink.requireSender(sender);
+    return publication;
+  }
+  async sendHost(sender: WebContents): Promise<void> {
+    if (this.kind !== "host-terminal" || !publications.has(this)) throw new Error("No actual Main-initiated desktop publication.");
+    if (!this.#closed) {
+      this.requireResult(this.result, this.custody); this.sink.requireSender(sender);
+      this.#payload ??= { format: "omni-desktop-chat-result", version: 1, result: publicMediaSelectionResult(this.result), receipt: this.sink.receipt() };
+      // A synchronous failure has not emitted this publication. Retain this
+      // exact admitted envelope for recovery; never generate/copy it again.
+      sender.send(IPC.chat.hostResult, this.#payload);
+      this.#payloadReturned = true; this.#closed = true;
+    }
+    await this.custody.closeDesktopPublication(this);
+  }
   isTerminal(custody: MainChatResultCustody): boolean {
     if (!publications.has(this) || this.custody !== custody) throw new Error("Desktop producer has another actual custodian.");
-    return this.kind === "terminal";
+    return this.kind === "terminal" || this.kind === "host-terminal";
   }
   streamReceipt(sender: WebContents): Readonly<ChatOutputDesktopReceipt> {
     if (this.kind !== "stream") throw new Error("Desktop producer is not an actual stream publication.");
@@ -195,7 +229,7 @@ export class ChatOutputDesktopPublication {
     this.sink.requireResult(result, custody);
   }
   requireClosed(custody: MainChatResultCustody): void {
-    if (!publications.has(this) || this.custody !== custody || !this.#closed || this.kind === "terminal" && !this.#payload)
+    if (!publications.has(this) || this.custody !== custody || !this.#closed || this.isTerminal(custody) && !this.#payload)
       throw new Error("Desktop publication has not reached its actual terminal IPC return.");
   }
   async payload(): Promise<ChatOutputDesktopEnvelope> {
@@ -361,6 +395,29 @@ export async function publishDesktopChatResultWithRecovery(event: IpcMainInvokeE
       await cap.waitForRecovery(); cap.require();
       if (await cap.continue() !== result) throw new Error("Terminal recovery replaced its actual retained result.");
       notice("resuming", "Delivering the retained reply · no new generation.");
+    }
+  }
+}
+/** IDE sockets never receive rich results or own their terminal lifetime. The
+ * exact source remains in the app when the actual desktop actor is absent. */
+export async function publishHostDesktopChatResultWithRecovery(target: () => WebContents | undefined, result: ChatResult,
+  service: Parameters<typeof publishDesktopChatResultWithRecovery>[2],
+  notify: (notice: ChatOutputRecoveryNotice) => void): Promise<void> {
+  for (;;) {
+    try {
+      const sender = target();
+      if (!sender || sender.isDestroyed()) throw new Error("Open the desktop app to present this retained IDE reply.");
+      const custody = chatOutputCustodyFor(result);
+      if (custody) await (await ChatOutputDesktopPublication.issueHost(sender, result, custody)).sendHost(sender);
+      else sender.send(IPC.chat.hostResult, { format: "omni-host-legacy-chat-result", version: 1, result: publicMediaSelectionResult(result) });
+      return;
+    } catch (error) {
+      if (!chatOutputCustodyFor(result)) throw error;
+      const cap = service.holdChatOutputForPresentation(result, error); cap.require();
+      try { notify({ format: "omni-chat-output-recovery-notice", version: 1, brainId: cap.brainId, turnId: cap.turnId,
+        state: "held", notice: "IDE reply retained in the app · open its chat or review delivery resources to continue." }); } catch { /* Not a delivery receipt. */ }
+      await cap.waitForRecovery(); cap.require();
+      if (await cap.continue() !== result) throw new Error("Host terminal recovery replaced its exact original result.");
     }
   }
 }

@@ -331,6 +331,7 @@ interface ActiveTurn {
   controller: AbortController;
   nextSequence: number;
   turnMetadata?: ChatTurnMetadata;
+  hostInitiated?: "ide";
   runtimePhase: "pending" | "queued" | "running";
   queue?: ChatQueueState;
   cancelledPhase?: ChatCancellationState["phase"];
@@ -366,6 +367,7 @@ interface ActiveTurn {
   pendingDrain?: Promise<void>;
   inputAccepted?: import("../shared/types").ChatInputAcceptedReceipt;
   mobileReviewScope?: { brainId: string; turnId: string; invalidated: boolean };
+  ideReviewScope?: { brainId: string; turnId: string; invalidated: boolean };
 }
 
 interface CompanionToolApproval extends HostActionOriginAuthority {
@@ -549,6 +551,7 @@ export class ChatActionController extends EventEmitter {
   }
   private readonly pendingApprovedActions = new Map<string, PendingChatApproval>();
   private readonly mobileReviewSources = new WeakMap<ActionEvent, NonNullable<ActiveTurn["mobileReviewScope"]>>();
+  private readonly ideReviewSources = new WeakMap<ActionEvent, NonNullable<ActiveTurn["ideReviewScope"]>>();
   private readonly preCancelledTurns = new Map<
     string,
     { brainId: string; expiresAt: number }
@@ -805,6 +808,7 @@ export class ChatActionController extends EventEmitter {
   private publishAction(turn: ActiveTurn | undefined, event: ActionEvent): void {
     if (turn && !turn.earlySteeredYield) {
       if (turn.mobileReviewScope && event.state === "approval-required") this.mobileReviewSources.set(event, turn.mobileReviewScope);
+      if (turn.ideReviewScope && event.state === "approval-required") this.ideReviewSources.set(event, turn.ideReviewScope);
       this.publishStream(turn, {
         type: "chat-action",
         actionEvent: actionEventForTurnStream(event)
@@ -1395,11 +1399,17 @@ export class ChatActionController extends EventEmitter {
       : retained?.brainId === brainId && retained.turnId === turnId && !retained.invalidated;
   }
 
-  private mobilePendingReview(brainId: string, turnId: string, actionEventId: string):
+  private ownsIdeReview(brainId: string, turnId: string, event: ActionEvent): boolean {
+    const turn = this.activeTurns.get(chatTurnKey(brainId, turnId)), retained = this.ideReviewSources.get(event);
+    return turn ? !turn.controller.signal.aborted && !turn.steerSuccessor && turn.actions.get(event.id) === event
+      : retained?.brainId === brainId && retained.turnId === turnId && !retained.invalidated;
+  }
+
+  private mobilePendingReview(brainId: string, turnId: string, actionEventId: string, ide = false):
     { review: MobileToolReview; token: string; event: ActionEvent; expiresAt: number; reviewKind: CompanionToolApproval["reviewKind"] } | undefined {
     const pending = this.pendingApprovedActions.get(actionEventId);
     const event = pending?.event, execution = event?.execution, action = event?.action;
-    if (!event || !this.ownsMobileReview(brainId, turnId, event) || !pending || !execution || event.brainId !== brainId ||
+    if (!event || !(ide ? this.ownsIdeReview(brainId, turnId, event) : this.ownsMobileReview(brainId, turnId, event)) || !pending || !execution || event.brainId !== brainId ||
         (event.chatTurnId !== undefined && event.chatTurnId !== turnId) ||
         event.state !== "approval-required" || execution.state !== "approval-required" ||
         !execution.approvalToken || !Number.isFinite(pending.expiresAt) || pending.expiresAt <= Date.now() ||
@@ -1436,16 +1446,30 @@ export class ChatActionController extends EventEmitter {
     return this.mobilePendingReview(brainId, turnId, actionEventId)?.review;
   }
 
+  ideActionReview(brainId: string, turnId: string, actionEventId: string): MobileToolReview | undefined {
+    return this.mobilePendingReview(brainId, turnId, actionEventId, true)?.review;
+  }
+
   async resolveMobileActionReview(brainId: string, turnId: string, actionEventId: string, reviewId: string,
     choice: MobileToolReviewChoice, pairing?: HostActionOriginAuthority): Promise<ActionEvent["state"]> {
-    const pending = this.mobilePendingReview(brainId, turnId, actionEventId);
+    return this.resolvePairedActionReview(brainId, turnId, actionEventId, reviewId, choice, pairing, false);
+  }
+
+  async resolveIdeActionReview(brainId: string, turnId: string, actionEventId: string, reviewId: string,
+    choice: MobileToolReviewChoice, pairing?: HostActionOriginAuthority): Promise<ActionEvent["state"]> {
+    return this.resolvePairedActionReview(brainId, turnId, actionEventId, reviewId, choice, pairing, true);
+  }
+
+  private async resolvePairedActionReview(brainId: string, turnId: string, actionEventId: string, reviewId: string,
+    choice: MobileToolReviewChoice, pairing: HostActionOriginAuthority | undefined, ide: boolean): Promise<ActionEvent["state"]> {
+    const pending = this.mobilePendingReview(brainId, turnId, actionEventId, ide);
     if (!pending || pending.review.reviewId !== reviewId || (choice !== "approve" && choice !== "decline"))
       throw new Error("This exact tool review is unavailable, changed, or already answered.");
     if (!pairing) throw new Error("This tool review requires the original companion pairing.");
     pairing.signal.throwIfAborted();
     await pairing.assertCurrent();
     pairing.signal.throwIfAborted();
-    if (this.mobilePendingReview(brainId, turnId, actionEventId)?.review.reviewId !== reviewId)
+    if (this.mobilePendingReview(brainId, turnId, actionEventId, ide)?.review.reviewId !== reviewId)
       throw new Error("This exact tool review is unavailable, changed, or already answered.");
     const request = { brainId, actionEventId, approvalToken: pending.token };
     if (choice === "decline") return (await this.declineAction(request)).state;
@@ -1453,7 +1477,8 @@ export class ChatActionController extends EventEmitter {
       reviewKind: pending.reviewKind, assertCurrent: async () => {
       pairing.signal.throwIfAborted();
       await pairing.assertCurrent();
-      if (pending.expiresAt <= Date.now() || pending.event.cancellationRequested || !this.ownsMobileReview(brainId, turnId, pending.event))
+      if (pending.expiresAt <= Date.now() || pending.event.cancellationRequested ||
+          !(ide ? this.ownsIdeReview(brainId, turnId, pending.event) : this.ownsMobileReview(brainId, turnId, pending.event)))
         throw new Error("The originating companion review changed or expired before dispatch.");
     } };
     return (await this.approveAction(request, origin)).actionEvent.state;
@@ -1636,6 +1661,13 @@ export class ChatActionController extends EventEmitter {
     }
   }
 
+  /** Trusted Main dispatch only. The IDE never owns the caller abort signal. */
+  sendIdeTurn(brainId: string, input: string, turnId: string, replacesTurnId?: string): Promise<ChatResult> {
+    const metadata: ChatTurnMetadata | undefined = replacesTurnId
+      ? { kind: "steer", source: "human", replacesTurnId, createdAt: new Date().toISOString() } : undefined;
+    return this.send(brainId, input, undefined, turnId, metadata, undefined, undefined, undefined, undefined, undefined, "ide");
+  }
+
   async send(
     brainId: string,
     input: string,
@@ -1647,7 +1679,9 @@ export class ChatActionController extends EventEmitter {
     nativeAudioInput?: NativeAudioInput,
     scheduledWake?: ChatScheduledWake,
     /** Main-owned mobile socket handoff, after this Controller owns the turn. */
-    admitMobileAttachment?: () => Promise<void>
+    admitMobileAttachment?: () => Promise<void>,
+    /** Main-only marker; not accepted from renderer turn metadata. */
+    hostInitiated?: "ide"
   ): Promise<ChatResult> {
     const turnId = requestedTurnId?.trim() || randomUUID();
     if (scheduledWake && (turnId !== `scheduled-${scheduledWake.occurrenceId}` ||
@@ -1689,6 +1723,8 @@ export class ChatActionController extends EventEmitter {
       controller,
       nextSequence: continuation ? continuation.frontier.lastStreamSequence + 1 : 0,
       turnMetadata,
+      ideReviewScope: { brainId, turnId, invalidated: false },
+      ...(hostInitiated ? { hostInitiated } : {}),
       runtimePhase: "pending",
       settled,
       resolveSettled,
@@ -2223,6 +2259,7 @@ export class ChatActionController extends EventEmitter {
             throw new Error("The host did not accept this exact warm direction; no new reply was started.");
           warmHandoffPredecessor.steerSuccessor = turnId;
           if (warmHandoffPredecessor.mobileReviewScope) warmHandoffPredecessor.mobileReviewScope.invalidated = true;
+          if (warmHandoffPredecessor.ideReviewScope) warmHandoffPredecessor.ideReviewScope.invalidated = true;
           this.closeInlineApprovalExpiries(warmHandoffPredecessor);
         } else if (!warmHandoffPredecessor.neuralEnded) {
           warmHandoffPredecessor.steerSuccessor = turnId;
@@ -2264,6 +2301,7 @@ export class ChatActionController extends EventEmitter {
       this.publishStream(turn, {
         type: "chat-state",
         state: "started",
+        ...(turn.hostInitiated ? { hostInitiated: turn.hostInitiated } : {}),
         ...(turn.scheduledWake ? { scheduledWake: turn.scheduledWake } : {}),
         turnMetadata,
         ...(capabilityWarnings.length ? { notices: [...capabilityWarnings] } : {})
@@ -2593,6 +2631,7 @@ export class ChatActionController extends EventEmitter {
       if (turn.mobileReviewScope && (turn.controller.signal.aborted || turn.steerSuccessor || turn.earlySteeredYield)) {
         turn.mobileReviewScope.invalidated = true;
       }
+      if (turn.ideReviewScope && (turn.controller.signal.aborted || turn.steerSuccessor || turn.earlySteeredYield)) turn.ideReviewScope.invalidated = true;
       directionTracker?.close();
       signal?.removeEventListener("abort", abortFromCaller);
       turn.neuralEnded = true;

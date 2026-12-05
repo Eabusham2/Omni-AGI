@@ -3018,6 +3018,8 @@ export interface ChatScheduledWake {
 
 export interface ChatStateStreamEvent extends ChatStreamEventBase {
   type: "chat-state";
+  /** Main-only provenance. Human IPC input cannot request this marker. */
+  hostInitiated?: "ide";
   scheduledWake?: ChatScheduledWake;
   /** Trusted Main association with an already-saved wait, not a native suspension. */
   selfWait?: { waitId: string };
@@ -3426,6 +3428,7 @@ export interface OmniApi {
   chat: {
     acknowledgeOutputCopy(receipt: import("./chatOutputDesktop").ChatOutputDesktopReceipt): Promise<void>;
     onOutputRecovery?(listener: (notice: import("./chatOutputDesktop").ChatOutputRecoveryNotice) => void): () => void;
+    onHostResult?(brainId: string, listener: (result: ChatResult) => void): () => void;
     directions: import("./steerDirections").SteerDirectionsApi;
     sendAudio(id: string, input: import("./nativeAudioChat").NativeAudioChatRequest, turnId?: string, turnMetadata?: ChatTurnMetadata): Promise<ChatResult>;
     audioInputCapabilities(id: string): Promise<{ brainId: string; loaded: true; available: boolean; sameBrainSubstrate: true; transcriptRequired: false; detail: string }>;

@@ -178,6 +178,7 @@ export const IPC = {
     directionsDismiss: "omni:chat:directions:dismiss",
     directionsEvent: "omni:chat:directions:event",
     send: "omni:chat:send",
+    hostResult: "omni:chat:host-result",
     acknowledgeOutputCopy: "omni:chat:adopt-output-copy",
     outputRecovery: "omni:chat:output-recovery",
     sendAudio: "omni:chat:send-audio",

@@ -16,6 +16,7 @@ import { installLocationBridge } from "./locationBridge";
 import { REMOTE_HOST_CLIENT_ARGUMENT } from "../shared/remoteHosting";
 import { checkedChatOutputDesktopReceipt } from "../shared/chatOutputDesktop";
 import { DesktopChatStreamRouter } from "./chatStreamRouter";
+import { DesktopHostChatResultRouter } from "./hostChatResultRouter";
 
 const hostedRenderer = process.argv.includes(REMOTE_HOST_CLIENT_ARGUMENT);
 
@@ -40,9 +41,11 @@ const invokeChatResult = async (channel: string, ...args: unknown[]): Promise<Ch
   return value as ChatResult;
 };
 const chatStreamRouter = new DesktopChatStreamRouter(receipt => invoke(IPC.chat.acknowledgeOutputCopy, receipt));
+const hostChatResultRouter = new DesktopHostChatResultRouter(receipt => invoke(IPC.chat.acknowledgeOutputCopy, receipt));
 // Stay installed even when the last workspace tab closes: an already-admitted
 // late event then crosses an explicit no-presentation-use discard boundary.
 if (process.isMainFrame) ipcRenderer.on(IPC.chat.streamEvent, (_event: Electron.IpcRendererEvent, value: ChatStreamEvent) => chatStreamRouter.receive(value));
+if (process.isMainFrame && !hostedRenderer) ipcRenderer.on(IPC.chat.hostResult, (_event: Electron.IpcRendererEvent, value: unknown) => hostChatResultRouter.receive(value));
 
 const windowApi: OmniApi["window"] = {
   minimize: () => invoke(IPC.window.minimize),
@@ -474,6 +477,7 @@ const api: OmniApi = {
       invoke(IPC.brain.journalPage, id, cursor, limit)
   },
   chat: {
+    onHostResult: (brainId, listener) => hostChatResultRouter.subscribe(brainId, listener),
     steerBestWork: request => invoke(IPC.chat.steerBestWork, request),
     onOutputRecovery: listener => {
       const wrapped = (_event: Electron.IpcRendererEvent, notice: import("../shared/chatOutputDesktop").ChatOutputRecoveryNotice) => listener(notice);
