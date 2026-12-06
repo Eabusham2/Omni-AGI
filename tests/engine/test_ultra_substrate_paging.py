@@ -1,6 +1,7 @@
 """Real inert SQLite files; no brain/model creation or dataset training."""
 import importlib
 import ast
+import hashlib
 import os
 from pathlib import Path
 import sys
@@ -113,6 +114,166 @@ class Cases(unittest.TestCase):
         self.assertEqual(graph["first"]["connection_strength"], 25)
         self.assertTrue(graph._history)
         reader.close(); self.assertFalse(graph._history)
+
+    def test_graph_control_edit_reads_one_row_without_republishing_packed_root(self):
+        cache = self.cache(); graph = self.graph(cache)
+        for number in range(8): graph[str(number)] = self.contact(str(number), 26)
+        view = graph["0"]; root, epoch = graph._blocks[0], graph._epochs[0]
+        reader = cache.pin_reader(); self.addCleanup(reader.close)
+        revisions = graph.graph_revision, graph.state_revision, cache.revision()
+        updates = (("uses", 3), ("stability", .625), ("eligibility", -.25), ("last_updated_at", 42.5))
+        for field, value in updates:
+            with self.subTest(field=field):
+                read_rows, statements = [], []
+                previous = cache._connection.row_factory
+                def observe(cursor, row):
+                    if "control_json" in [column[0] for column in cursor.description]: read_rows.append(row)
+                    return row
+                changes = cache._connection.total_changes
+                cache._connection.row_factory = observe
+                cache._connection.set_trace_callback(statements.append)
+                try: view[field] = value
+                finally:
+                    cache._connection.row_factory = previous
+                    cache._connection.set_trace_callback(None)
+                self.assertEqual(len(read_rows), 1, "a single control edit must not decode its neighboring rows")
+                self.assertEqual(cache._connection.total_changes - changes, 2, "only the control row and cache revision change")
+                self.assertFalse(any("INSERT INTO ultra_graph_blocks" in statement for statement in statements))
+                self.assertEqual(view[field], value)
+        self.assertIs(graph._blocks[0], root); self.assertEqual(graph._epochs[0], epoch)
+        self.assertEqual((graph.graph_revision, graph.state_revision, cache.revision()),
+            (revisions[0], revisions[1] + 4, revisions[2] + 4))
+        held = reader.graph_record("0")
+        self.assertEqual((held["uses"], held["stability"], held["eligibility"], held["last_updated_at"]), (0, 0., 0., 0.))
+        self.assertEqual((view["effective_weight"], view["connection_strength"]), (1, 26))
+        self.assertEqual(graph["1"]["uses"], 0)
+        self.assertFalse(graph._history)
+
+    def test_graph_control_admission_refusal_rolls_back_and_fences_reentry(self):
+        held, sequence, armed = {}, 0, [None]
+        def fenced():
+            for operation in (lambda: view.__setitem__("uses", 99), graph.close, cache.close, reader.close, cache.pin_reader):
+                with self.assertRaises(RuntimeError): operation()
+        def reserve(size, label):
+            nonlocal sequence
+            if armed[0] is not None:
+                fenced()
+                if armed[0] == "memory": raise MemoryError("control memory refused")
+            sequence += 1; held[sequence] = (size, label); return sequence
+        def spill(size, label):
+            fenced(); raise MemoryError("control disk refused")
+        cache = self.cache(resources=H.ResourceHooks(reserve, lambda token: held.pop(token)))
+        graph = self.graph(cache); graph["first"] = self.contact("first", 26)
+        view = graph["first"]; root = graph._blocks[0]
+        reader = cache.pin_reader(); self.addCleanup(reader.close)
+        before = graph.graph_revision, graph.state_revision, cache.revision()
+        charged = dict(held)
+        for refusal in ("memory", "disk"):
+            with self.subTest(refusal=refusal):
+                cache.reserve_spill = spill if refusal == "disk" else None
+                armed[0] = refusal
+                try:
+                    with self.assertRaisesRegex(MemoryError, "control .* refused"): view["uses"] = 3
+                finally: armed[0] = None; cache.reserve_spill = None
+                self.assertEqual(held, charged)
+                self.assertIs(graph._blocks[0], root)
+                self.assertEqual((graph.graph_revision, graph.state_revision, cache.revision()), before)
+                self.assertEqual(view["uses"], 0); self.assertEqual(reader.graph_record("first")["uses"], 0)
+                self.assertFalse(graph._busy); self.assertEqual(cache._depth, 0)
+        view["uses"] = 3
+        self.assertEqual(view["uses"], 3); self.assertEqual(reader.graph_record("first")["uses"], 0)
+
+    def test_graph_control_cas_rejects_changed_identity_slot_payload_or_digest(self):
+        fault = [None]
+        def reserve(size, label):
+            if fault[0] is not None and label == "Ultra graph single control encoding window":
+                column, value = fault[0]; fault[0] = None
+                cache._connection.execute("UPDATE ultra_graph_contacts SET " + column + "=? WHERE contact_id='first'", (value,))
+            return H._Lease()
+        cache = self.cache(resources=H.ResourceHooks(reserve)); graph = self.graph(cache)
+        graph["first"] = self.contact("first", 26); view = graph["first"]
+        root = graph._blocks[0]; before = graph.graph_revision, graph.state_revision, cache.revision()
+        raw, digest = cache._connection.execute("SELECT control_json,control_sha256 FROM ultra_graph_contacts WHERE contact_id='first'").fetchone()
+        for column, value in (("contact_id", "other"), ("slot", 2), ("control_json", raw + b" "), ("control_sha256", "0" * 64)):
+            with self.subTest(column=column):
+                fault[0] = column, value
+                with self.assertRaisesRegex(ValueError, "changed before publication"): view["uses"] = 3
+                self.assertIsNone(fault[0]); self.assertIs(graph._blocks[0], root)
+                self.assertEqual((graph.graph_revision, graph.state_revision, cache.revision()), before)
+                self.assertEqual(cache._connection.execute("SELECT contact_id,slot,control_json,control_sha256 FROM ultra_graph_contacts").fetchone(), ("first", 0, raw, digest))
+        view["uses"] = 3; self.assertEqual(view["uses"], 3)
+
+    def test_graph_control_edit_preserves_noops_validation_and_forward_revisions(self):
+        cache = self.cache(); graph = self.graph(cache)
+        graph["first"] = self.contact("first", 26); view = graph["first"]
+        before = graph.graph_revision, graph.state_revision, cache.revision()
+        view["uses"] = 0
+        for field, value in (("uses", True), ("stability", float("nan")), ("eligibility", float("inf")),
+                ("plasticity", "bad"), ("last_updated_at", True), ("id", "other"), ("source_id", ""),
+                ("target_id", 0), ("latent_weight", 1), ("connection_strength", 27), ("effective_weight", 2)):
+            with self.subTest(field=field):
+                with self.assertRaises(ValueError): view[field] = value
+        self.assertEqual((graph.graph_revision, graph.state_revision, cache.revision()), before)
+        notifications = []; graph._recall_graph_observer = lambda identifier, revision: notifications.append((identifier, revision))
+        view["target_id"] = "c"
+        self.assertEqual(notifications, [("first", before[0] + 1)])
+        self.assertEqual((graph.graph_revision, graph.state_revision, cache.revision()), (before[0] + 1, before[1] + 1, before[2] + 1))
+        view["note"] = {"retained": [1, True, None]}; del view["note"]
+        with self.assertRaises(KeyError): view["note"]
+        with self.assertRaises(ValueError): del view["target_id"]
+        del graph["first"]
+        with self.assertRaises(KeyError): view["uses"] = 3
+
+    def test_graph_control_growth_cannot_exceed_the_existing_block_window(self):
+        cache = self.cache(); graph = self.graph(cache)
+        for key in ("first", "second"): graph[key] = self.contact(key, 26)
+        before = graph.graph_revision, graph.state_revision, cache.revision()
+        total = cache._connection.execute("SELECT SUM(LENGTH(control_json)) FROM ultra_graph_contacts").fetchone()[0]
+        with patch.object(U, "_MAX_WINDOW", total):
+            with self.assertRaisesRegex(ValueError, "bounded publication window"): graph["first"]["note"] = "growth"
+        self.assertEqual((graph.graph_revision, graph.state_revision, cache.revision()), before)
+        self.assertNotIn("note", graph["first"])
+
+    def test_graph_control_edit_rejects_corrupt_or_foreign_single_row(self):
+        cache = self.cache(); graph = self.graph(cache)
+        graph["first"] = self.contact("first", 26); view = graph["first"]
+        original = cache._connection.execute("SELECT control_json,control_sha256 FROM ultra_graph_contacts").fetchone()
+        malformed = ((original[0], "0" * 64),
+            (original[0] + b" ", hashlib.sha256(original[0] + b" ").hexdigest()),
+            (b'{"id":"other","source_id":"a","target_id":"b"}', None),
+            (b'{"effective_weight":1,"id":"first","source_id":"a","target_id":"b"}', None),
+            (1, hashlib.sha256(b"1").hexdigest()))
+        for raw, digest in malformed:
+            with self.subTest(raw=raw):
+                if digest is None: digest = hashlib.sha256(raw).hexdigest()
+                with cache.transaction(write=True) as connection:
+                    connection.execute("UPDATE ultra_graph_contacts SET control_json=?,control_sha256=?", (raw, digest))
+                before = graph.graph_revision, graph.state_revision, cache.revision()
+                with self.assertRaises(ValueError): view["uses"] = 3
+                self.assertEqual((graph.graph_revision, graph.state_revision, cache.revision()), before)
+        with cache.transaction(write=True) as connection:
+            connection.execute("UPDATE ultra_graph_contacts SET control_json=?,control_sha256=?", original)
+        self.assertEqual(view["uses"], 0)
+
+    def test_graph_control_post_commit_accounting_fault_retains_joint_state(self):
+        cache = self.cache(); graph = self.graph(cache)
+        graph["first"] = self.contact("first", 26); view = graph["first"]
+        reader = cache.pin_reader(); self.addCleanup(reader.close)
+        root = graph._blocks[0]; before = graph.graph_revision, graph.state_revision, cache.revision()
+        class Lease:
+            def bind_path(self, path): pass
+            def commit(self, **options):
+                if fail[0]: fail[0] = False; raise OSError("control post-commit accounting fault")
+            def release(self): pass
+            def backing_closed(self): pass
+        fail = [True]; cache.reserve_spill = lambda size, label: Lease()
+        with self.assertRaises(U.UltraCacheCleanupError) as caught: view["uses"] = 3
+        self.assertTrue(caught.exception.committed)
+        with self.assertRaises(RuntimeError): view["uses"] = 4
+        cache.retry_cleanup()
+        self.assertIs(graph._blocks[0], root)
+        self.assertEqual((graph.graph_revision, graph.state_revision, cache.revision()), (before[0], before[1] + 1, before[2] + 1))
+        self.assertEqual(view["uses"], 3); self.assertEqual(reader.graph_record("first")["uses"], 0)
 
     def memory(self, **options):
         owner = M.UltraNeuralSubstrate(16, 19, owner_id="fixture:memory", **options)

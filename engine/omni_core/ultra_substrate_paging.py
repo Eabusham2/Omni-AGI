@@ -33,7 +33,7 @@ from .paged_assembly_vector_view import PagedAssemblyVectorView
 from .paged_packed_vectors import PagedVectorBatch
 from .paged_store_counts import ensure_assembly_vector_count, row_count
 from .ultra_substrate_graph import UltraPackedSynapses, _Block, _Retirement
-from .ultra_substrate_graph import _ChargedLease
+from .ultra_substrate_graph import _ChargedLease, _LEARNED, _FORWARD
 from .ultra_substrate_graph import _metadata as _contact_metadata
 from .ultra_connections import UltraConnectionMatrix
 from .ultra_paged_connections import UltraPagedConnectionMatrix
@@ -827,6 +827,40 @@ class UltraSqlSynapses(UltraPackedSynapses):
         estimate = 8192 + self.block_contacts * 32
         if self.pool is None: estimate += sum((self.block_contacts * bits + 7) // 8 for bits in (2, 5, 4))
         return _ChargedLease(self.resources.acquire(estimate, "Ultra paged graph packed-root metadata"), estimate)
+    def _edit(self, identifier, slot, key, value, *, delete=False):
+        if type(key) is not str or key == "latent_weight": raise ValueError("Ultra contact field invalid/shadowed")
+        if key in _LEARNED: return super()._edit(identifier, slot, key, value, delete=delete)
+        # Controls live only in SQLite. A metadata edit needs no new packed
+        # root/lease and must not decode or re-encode its neighboring rows.
+        # The same composite phase retains admission, rollback and read pins.
+        with self._phase():
+            self._record(identifier, slot)
+            connection = self.cache._connection
+            size = connection.execute("SELECT LENGTH(control_json) FROM ultra_graph_contacts WHERE contact_id=? AND slot=?", (identifier, slot)).fetchone()
+            if size is None: raise KeyError("Ultra contact view was removed/replaced")
+            if size[0] > _MAX_WINDOW: raise ValueError("Ultra graph control exceeds its bounded window")
+            self.cache._reserve_memory(8192 + size[0] * 8, "Ultra graph single control edit")
+            row = connection.execute("SELECT control_json,control_sha256 FROM ultra_graph_contacts WHERE contact_id=? AND slot=?", (identifier, slot)).fetchone()
+            if row is None or type(row[0]) is not bytes or len(row[0]) != size[0]: raise ValueError("Ultra graph control changed before edit")
+            metadata = _contact_metadata(_control(*row), identifier)
+            if delete: del metadata[key]
+            else:
+                if metadata.get(key, _MISSING) == value: return
+                metadata[key] = value
+            metadata = _contact_metadata(metadata, identifier)
+            self.cache._reserve_memory(8192 + _json_bound(metadata) * 2, "Ultra graph single control encoding window")
+            raw = _json(metadata)
+            if len(raw) > _MAX_WINDOW: raise ValueError("Ultra graph control exceeds its bounded publication window")
+            if len(raw) > len(row[0]):
+                start = slot // self.block_contacts * self.block_contacts
+                total = connection.execute("SELECT SUM(LENGTH(control_json)) FROM ultra_graph_contacts WHERE slot>=? AND slot<?", (start, start + self.block_contacts)).fetchone()[0]
+                if total - len(row[0]) + len(raw) > _MAX_WINDOW:
+                    raise ValueError("Ultra graph controls exceed their bounded publication window")
+            self.cache._reserve_disk(65536 + len(raw) * 4, "Ultra graph single control publication")
+            changed = connection.execute("UPDATE ultra_graph_contacts SET control_json=?,control_sha256=? WHERE contact_id=? AND slot=? AND control_json=? AND control_sha256=?",
+                (raw, _sha(raw), identifier, slot, row[0], row[1])).rowcount
+            if changed != 1: raise ValueError("Ultra graph control changed before publication")
+            self._changed(identifier, key in _FORWARD)
     def _publish_block(self, index, candidate, old, *, identifier=None, slot=None, next_slot=None, forward=True):
         if not self._sql_phase: raise RuntimeError("Ultra graph publication requires its composite SQLite phase")
         if index not in self._block_undo: self._block_undo[index] = old, self._epochs.get(index)
