@@ -250,7 +250,7 @@ export class McpAppService implements McpAppHost {
       view.serverNotifications = { tools: Boolean(this.serverNotificationListeners.size && capabilities?.tools?.listChanged),
         resources: Boolean(this.serverNotificationListeners.size && capabilities?.resources?.listChanged) };
       view.phase = "initialized";
-      return { protocolVersion: MCP_APP_PROTOCOL, hostInfo: { name: "Omni AGI Studio", version: "3.0.2" },
+      return { protocolVersion: MCP_APP_PROTOCOL, hostInfo: { name: "Omni AGI Studio", version: "3.0.3" },
         hostCapabilities: { openLinks: {}, serverTools: { ...(view.serverNotifications.tools ? { listChanged: true } : {}) },
           serverResources: { ...(view.serverNotifications.resources ? { listChanged: true } : {}) }, ...(this.options.log ? { logging: {} } : {}), sandbox: { csp: view.csp, permissions: {} } },
         hostContext: { theme: this.options.theme(), ...this.displayModes.context(view.display),

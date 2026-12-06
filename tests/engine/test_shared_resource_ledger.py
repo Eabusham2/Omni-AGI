@@ -22,6 +22,47 @@ from omni_core.native_core_paging import NativeCorePager
 
 
 class SharedResourceLedgerFixtures(unittest.TestCase):
+    def test_held_spill_pid_lookup_skips_historical_unheld_leases(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "quota.sqlite3"
+            SharedResourceLedger(path, process_alive=lambda _: True)
+            query = "SELECT DISTINCT pid FROM leases WHERE kind='spill' AND held=1"
+
+            def measured_pids(db):
+                steps = 0
+                def progress():
+                    nonlocal steps
+                    steps += 1
+                    return 0
+                db.set_progress_handler(progress, 1)
+                try:
+                    pids = {row[0] for row in db.execute(query)}
+                finally:
+                    db.set_progress_handler(None, 0)
+                return pids, steps
+
+            with sqlite3.connect(path) as db:
+                # Simulate an existing ledger before its next real schema init.
+                db.execute("DROP INDEX IF EXISTS lease_held_spill_pid")
+                db.executemany("INSERT INTO leases(token,owner,kind,bytes,state,pid,session,held) VALUES(?,?,'spill',0,'allocated',?,?,?)",
+                    ((f"historical-{index}", "fixture", 33, "old", 0) for index in range(40000)))
+                db.executemany("INSERT INTO leases(token,owner,kind,bytes,state,pid,session,held) VALUES(?,?,'spill',0,'allocated',?,?,1)",
+                    ((f"held-{index}", "fixture", pid, "live") for index, pid in enumerate((11, 11, 22))))
+                before_pids, before_steps = measured_pids(db)
+            self.assertEqual(before_pids, {11, 22})
+            self.assertGreater(before_steps, 40000)
+
+            # Real initialization must upgrade an old ledger and be idempotent.
+            SharedResourceLedger(path, process_alive=lambda _: True)
+            SharedResourceLedger(path, process_alive=lambda _: True)
+            with sqlite3.connect(path) as db:
+                after_pids, after_steps = measured_pids(db)
+                self.assertEqual(db.execute("SELECT COUNT(*),SUM(held) FROM leases").fetchone(), (40003, 3))
+            self.assertEqual(after_pids, before_pids)
+            self.assertLess(after_steps, 1000,
+                f"held-spill lookup scanned historical leases: before={before_steps}, after={after_steps}")
+            self.assertLess(after_steps * 100, before_steps)
+
     def test_standalone_auto_pool_does_not_erase_a_configured_app_pool(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder); ledger = SharedResourceLedger(root / "quota.sqlite3", process_alive=lambda _: True)

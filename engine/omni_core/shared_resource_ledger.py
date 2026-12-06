@@ -211,6 +211,7 @@ class SharedResourceLedger:
             db.execute("CREATE INDEX IF NOT EXISTS lease_pool_group ON leases(pool_group,state)")
             db.execute("CREATE INDEX IF NOT EXISTS lease_state_kind ON leases(kind,state,committed)")
             db.execute("CREATE INDEX IF NOT EXISTS lease_identity ON leases(identity)")
+            db.execute("CREATE INDEX IF NOT EXISTS lease_held_spill_pid ON leases(kind,pid) WHERE kind='spill' AND held=1")
             db.execute("""CREATE TABLE IF NOT EXISTS native_media_data_retention(token TEXT PRIMARY KEY NOT NULL,
                 owner TEXT NOT NULL,operation_id TEXT NOT NULL,intent_sha256 TEXT NOT NULL,namespace TEXT NOT NULL,
                 ordinal INTEGER NOT NULL,role TEXT NOT NULL,pool_id TEXT,path TEXT NOT NULL,directory_dev TEXT NOT NULL,

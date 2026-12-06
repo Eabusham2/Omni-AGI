@@ -193,7 +193,7 @@ class CodexPeer {
     try { this.process.child.stdin.write(JSON.stringify({ id: ++this.next, method: "account/login/cancel", params: { loginId } }) + "\n"); } catch { /* Process termination also closes its callback listener. */ }
   }
   async initialize(): Promise<void> {
-    await this.request("initialize", { clientInfo: { name: "omni_agi_studio", title: "Omni AGI Studio", version: "3.0.2" }, capabilities: { experimentalApi: true } });
+    await this.request("initialize", { clientInfo: { name: "omni_agi_studio", title: "Omni AGI Studio", version: "3.0.3" }, capabilities: { experimentalApi: true } });
     await this.notify("initialized");
   }
 }

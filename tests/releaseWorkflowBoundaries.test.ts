@@ -24,7 +24,9 @@ it("keeps package CI on fixed source contracts and health-only worker paths", as
     "tests/engine/test_ponder_episode_provenance.py",
     "tests/engine/test_stdio_shutdown_reserve.py",
     "tests/engine/test_live_sensory_handoff.py",
-    "tests/engine/test_teach_fact.py"
+    "tests/engine/test_teach_fact.py",
+    "tests/engine/test_initial_curriculum_progress.py",
+    "tests/engine/test_initial_curriculum_replay.py"
   ]);
   expect(manifest.files.every(value => /^[a-f0-9]{64}$/.test(value.sha256))).toBe(true);
   for (const name of ["windows", "macos", "linux", "release"]) {
