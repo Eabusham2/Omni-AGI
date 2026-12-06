@@ -10,6 +10,15 @@ tool documentation plus your chosen sources. Text, images, audio and video teach
 regions of the same brain. The amount of material processed is separate from
 how well a brain can use it.
 
+Build keeps its original native foundation, then learns your selected datasets
+and websites, the public documentation and the supplementary tool lessons.
+Finally, it repeats the exact 67 original built-in examples (34 action examples,
+27 tool trajectories and 6 no-tool examples) through the normal memory, cortex
+and native action/tool learners. This finishing pass does not replace the
+immutable origin or clear selected learning. Chat opens only after the learned
+state and its completion receipt are saved together; retrying a saved pass does
+not teach it twice.
+
 The built-in lessons pair requests with examples of the right tool, action,
 and inputs. For example, asking for an agent's findings uses its existing
 handle; it doesn't start another agent. A lesson about restoring data or

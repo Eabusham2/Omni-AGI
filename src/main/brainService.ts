@@ -212,6 +212,8 @@ import type { WebLearningPolicy, WebSourceProvenance } from "../shared/learning"
 import { admittedExperienceLearning, type AdmittedExperienceLearningReceipt } from "./admittedExperienceLearning";
 import type { DeclaredCapabilityPack } from "./learningCapabilityPack";
 import { initialCapabilityCurriculumPacks } from "./initialCapabilityCurriculum";
+import { declaredInitialNativeCurriculumReplay, validateInitialNativeCurriculumReplayReceipt,
+  type InitialNativeCurriculumReplayPack } from "./initialNativeCurriculumReplay";
 import { weightLessonFormat } from "./weightSpaceCapabilityPack";
 import type { PersonalizedBuildMaterialService } from "./personalizedBuildMaterial";
 import { personalizedBuildChoice, exactInitialLearningBytes, INITIAL_WEB_CRAWL_RESERVE_BYTES } from "../shared/buildLearningMaterial";
@@ -6716,7 +6718,26 @@ export class BrainService {
     return receipt;
   }
 
-  private async commitSupplementaryCapabilities(brainId: string, pack: DeclaredCapabilityPack, signal: AbortSignal,
+  async teachInitialNativeCurriculumReplay(brainId: string): Promise<NonNullable<LearningTask["capabilityPack"]>["receipt"]> {
+    const { BuildInitializationPlanStore } = await import("./buildInitializationPlan");
+    const plans = new BuildInitializationPlanStore(this.repository);
+    const authorize = async (): Promise<void> => {
+      const [brain, plan] = await Promise.all([this.repository.get(brainId), plans.get(brainId)]);
+      if (brain.readiness.state !== "initializing" || !plan || plan.phase !== "initial-learning"
+          || plan.tasks.some(task => task.state !== "complete")) {
+        throw new Error("The exact built-in finishing replay requires this Build's completed, owned initial-learning plan.");
+      }
+    };
+    await authorize();
+    // The preceding documentation/capability steps already explicitly loaded
+    // this Build. Reuse that owner; do not re-finalize its now-learned origin.
+    const pack = declaredInitialNativeCurriculumReplay();
+    const receipt = await this.commitSupplementaryCapabilities(brainId, pack, new AbortController().signal, authorize);
+    validateInitialNativeCurriculumReplayReceipt(receipt!, pack);
+    return receipt;
+  }
+
+  private async commitSupplementaryCapabilities(brainId: string, pack: DeclaredCapabilityPack | InitialNativeCurriculumReplayPack, signal: AbortSignal,
     authorize: () => void | Promise<void>): Promise<NonNullable<LearningTask["capabilityPack"]>["receipt"]> {
     return withBrainWrite(this.repository, brainId, async () => {
       await authorize(); signal.throwIfAborted();

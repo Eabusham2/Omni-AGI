@@ -91,6 +91,7 @@ interface Harness {
     resumeFoundation: ReturnType<typeof vi.fn>;
     teachInitialDocumentation: ReturnType<typeof vi.fn>;
     teachInitialCapabilities: ReturnType<typeof vi.fn>;
+    teachInitialNativeCurriculumReplay: ReturnType<typeof vi.fn>;
     previewDataset: ReturnType<typeof vi.fn>;
     ingestManifest: ReturnType<typeof vi.fn>;
     crawlWeb: ReturnType<typeof vi.fn>;
@@ -124,6 +125,7 @@ async function makeHarness(options: {
       records: []
     })),
     teachInitialCapabilities: vi.fn(async () => ({ candidateAccepted: false, recordsVisited: 17, parameterSteps: 0, protectedOwners: [], sha256: "a".repeat(64) })),
+    teachInitialNativeCurriculumReplay: vi.fn(async () => ({ recordsVisited: 67, fullCurriculumReplay: true })),
     create: vi.fn(async (
       buildRequest: CreateBrainRequest,
       _onProgress?: unknown,
@@ -208,6 +210,44 @@ describe("main-authoritative initialization recovery", () => {
     ).toBeLessThan(
       harness.service.teachInitialCapabilities.mock.invocationCallOrder[0]!
     );
+  });
+
+  it("keeps chat closed until the exact built-in tail commits after documentation and supplementary packs", async () => {
+    const harness = await makeHarness();
+    roots.push(harness.root);
+    await harness.selections.put({ id: "tail-order-source", kind: "files", label: "selected dataset",
+      itemCount: 1, paths: [join(harness.root, "selected.txt")], state: "selected",
+      createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() });
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    harness.service.teachInitialNativeCurriculumReplay.mockImplementation(async (brainId: string) => {
+      expect(harness.service.ingestManifest).toHaveBeenCalledTimes(1);
+      expect(harness.service.teachInitialDocumentation).toHaveBeenCalledTimes(1);
+      expect(harness.service.teachInitialCapabilities).toHaveBeenCalledTimes(1);
+      expect((await harness.repository.get(brainId)).readiness.state).toBe("initializing");
+      await gate;
+      return { recordsVisited: 67, fullCurriculumReplay: true };
+    });
+    const creating = harness.coordinator.create(request("tail-order-source"));
+    try {
+      await vi.waitFor(() => expect(harness.service.teachInitialNativeCurriculumReplay).toHaveBeenCalledTimes(1));
+      const [summary] = await harness.repository.list();
+      expect((await harness.repository.get(summary!.id)).readiness.state).toBe("initializing");
+      release();
+      expect((await creating).readiness.state).toBe("ready");
+    } finally { release(); await creating.catch(() => undefined); }
+  });
+
+  it("leaves the completed source plan recoverable when the final built-in replay fails", async () => {
+    const harness = await makeHarness();
+    roots.push(harness.root);
+    harness.service.teachInitialNativeCurriculumReplay.mockRejectedValueOnce(new Error("tail did not commit"));
+    await expect(harness.coordinator.create(request())).rejects.toThrow("tail did not commit");
+    const [summary] = await harness.repository.list();
+    expect((await harness.repository.get(summary!.id)).readiness.state).not.toBe("ready");
+    expect(await harness.plans.get(summary!.id)).toBeDefined();
+    expect((await harness.coordinator.retry(summary!.id)).readiness.state).toBe("ready");
+    expect(harness.service.teachInitialNativeCurriculumReplay).toHaveBeenCalledTimes(2);
   });
 
   it("waits beyond one second for first-learning work without timing out or opening chat", async () => {

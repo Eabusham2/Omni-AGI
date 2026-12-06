@@ -4137,6 +4137,15 @@ class AdaptiveBrain:
 
     def learn_supplementary_capabilities(self, pack, *, steps=2, cancel_check=None):
         """Commit declared native teaching separately from the immutable origin."""
+        from .initial_curriculum_replay import REPLAY_FORMAT, teach_initial_curriculum_replay
+        if isinstance(pack, Mapping) and pack.get("format") == REPLAY_FORMAT:
+            from .basic_learning import basic_domain_for_brain, basic_operation_session
+            with ExitStack() as scope:
+                if basic_domain_for_brain(self) is not None:
+                    scope.enter_context(basic_operation_session(self))
+                    scope.enter_context(basic_operation_scope(self))
+                return teach_initial_curriculum_replay(self, pack, cancel_check=cancel_check,
+                    commit=lambda _receipt: self.save())
         from .supplementary_capabilities import teach_supplementary_capabilities
         return teach_supplementary_capabilities(self, pack, steps=steps,
             cancel_check=cancel_check, commit=lambda _receipt: self.save())

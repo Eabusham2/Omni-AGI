@@ -32,6 +32,11 @@ you configure separately.
 
 Initial learning includes Studio's app, tool and [connected-ability documentation](brain-abilities.md). Chat becomes
 available after initialization, selected-source learning and finalization.
+The original native foundation stays first. After your selected sources,
+documentation and supplementary tool lessons, Build repeats the same 67
+original built-in examples as a final ordinary-learning pass. It keeps your
+selected learning and immutable origin, and saves a completion receipt before
+opening chat. A retry skips a finishing pass that already committed.
 If setup pauses, read the displayed reason and use its retry or resume control.
 
 ### The guided tour

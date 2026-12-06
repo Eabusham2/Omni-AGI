@@ -199,6 +199,10 @@ export class BuildInitializationCoordinator {
     // the prior native heads and its honest receipt; chat is not blocked on
     // answering tool questions correctly.
     await this.service.teachInitialCapabilities(brainId);
+    // Repeat the exact frozen-origin examples through their ordinary memory,
+    // cortex and native-head learners, after all selected and built-in lessons.
+    // Its receipt and neural state must commit before chat can become Ready.
+    await this.service.teachInitialNativeCurriculumReplay(brainId);
     // Commit the exact profile baseline only after its ordinary initial lesson
     // and all other initial learning succeeded, while the frozen source still
     // exists. A metadata refusal leaves initialization recoverable for retry.

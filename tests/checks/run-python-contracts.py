@@ -26,6 +26,7 @@ FILES = (
     "tests/engine/test_live_sensory_handoff.py",
     "tests/engine/test_teach_fact.py",
     "tests/engine/test_initial_curriculum_progress.py",
+    "tests/engine/test_initial_curriculum_replay.py",
 )
 FORBIDDEN = ("torch", "tensorflow", "jax", "mlx", "transformers", "safetensors", "omni_core")
 
