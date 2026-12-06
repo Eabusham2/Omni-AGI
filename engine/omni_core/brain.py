@@ -5475,17 +5475,17 @@ class AdaptiveBrain:
                 "Training the random native core on local tool/action examples",
                 self._build_progress_metrics(),
             )
-        mini_progress = {}
-        if mini_native and progress is not None:
+        curriculum_progress = {}
+        if progress is not None:
             tool_records = len(GROUND_UP_TOOL_TRAJECTORIES) + len(GROUND_UP_TOOL_NEGATIVE_EXAMPLES)
 
-            def report_mini_tool_record(visited: int) -> None:
+            def report_tool_record(visited: int) -> None:
                 self._starter_records_visited = visited
                 progress("capability-curriculum", 0.18 + 0.26 * visited / tool_records,
                          "Recording local tool and action examples",
                          self._build_progress_metrics(include_checkpoint_metrics=False))
 
-            mini_progress["on_record"] = report_mini_tool_record
+            curriculum_progress["on_record"] = report_tool_record
         tool_curriculum = self._train_starter_tool_curriculum(
             source="built-in-tool-curriculum",
             source_label=str(curriculum["id"]),
@@ -5493,7 +5493,7 @@ class AdaptiveBrain:
             trajectories=GROUND_UP_TOOL_TRAJECTORIES,
             negative_examples=GROUND_UP_TOOL_NEGATIVE_EXAMPLES,
             files_tool_id="system.files",
-            **mini_progress,
+            **curriculum_progress,
         )
         self._starter_records_visited = int(tool_curriculum["recordsVisited"])
         action_training = self._train_starter_action_policy()
