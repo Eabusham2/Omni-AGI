@@ -1,5 +1,5 @@
 import { EventEmitter } from "node:events";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -295,6 +295,123 @@ describe("main-authoritative initialization recovery", () => {
       expect((await harness.repository.get(id)).readiness.state).toBe("ready");
     }
   });
+
+  it("retries a pending foundation before learning its selected sources without failure metadata", async () => {
+    const harness = await makeHarness();
+    roots.push(harness.root);
+    const brain = await harness.repository.create(
+      { ...DEFAULT_CONFIG, name: "Uncommitted foundation" },
+      { initializing: true }
+    );
+    const now = new Date().toISOString();
+    await harness.selections.put({
+      id: "foundation-selection",
+      kind: "files",
+      label: "foundation fixture",
+      itemCount: 1,
+      paths: [join(harness.root, "foundation.txt")],
+      createdAt: now,
+      updatedAt: now,
+      state: "selected"
+    });
+    await harness.plans.create(brain.id, foundation, [
+      { kind: "selection", selectionId: "foundation-selection" }
+    ]);
+    let releaseFoundation!: () => void;
+    const foundationGate = new Promise<void>((resolve) => { releaseFoundation = resolve; });
+    harness.service.resumeFoundation.mockImplementation(async () => {
+      await foundationGate;
+      return harness.repository.get(brain.id);
+    });
+
+    const retry = harness.coordinator.retry(brain.id);
+    try {
+      await vi.waitFor(() => expect(harness.service.resumeFoundation).toHaveBeenCalledTimes(1));
+      expect(await harness.plans.get(brain.id)).toMatchObject({
+        phase: "foundation",
+        attempt: 2,
+        tasks: [{ id: "foundation-selection", state: "pending" }]
+      });
+      expect(harness.service.previewDataset).not.toHaveBeenCalled();
+      expect(harness.service.ingestManifest).not.toHaveBeenCalled();
+      releaseFoundation();
+      expect((await retry).readiness.state).toBe("ready");
+      expect(harness.service.previewDataset).toHaveBeenCalledTimes(1);
+      expect(harness.service.ingestManifest).toHaveBeenCalledTimes(1);
+    } finally {
+      releaseFoundation();
+      await retry.catch(() => undefined);
+    }
+  });
+
+  it.each(["pending", "complete"] as const)(
+    "preserves initial-learning on retry without replaying completed tasks (remaining source %s)",
+    async (remainingState) => {
+      const harness = await makeHarness();
+      roots.push(harness.root);
+      const brain = await harness.repository.create(
+        { ...DEFAULT_CONFIG, name: "Committed foundation" },
+        { initializing: true }
+      );
+      const now = new Date().toISOString();
+      for (const id of ["completed-selection", "remaining-selection"]) {
+        await harness.selections.put({
+          id, kind: "files", label: id, itemCount: 1,
+          paths: [join(harness.root, `${id}.txt`)],
+          createdAt: now, updatedAt: now, state: "selected"
+        });
+      }
+      await harness.plans.create(brain.id, foundation, [
+        { kind: "selection", selectionId: "completed-selection" },
+        { kind: "selection", selectionId: "remaining-selection" }
+      ]);
+      await harness.plans.foundationReady(brain.id);
+      await harness.plans.taskState(brain.id, "completed-selection", "complete", {
+        manifestId: "completed-manifest"
+      });
+      if (remainingState === "complete") {
+        await harness.plans.taskState(brain.id, "remaining-selection", "complete", {
+          manifestId: "remaining-manifest"
+        });
+      }
+
+      expect((await harness.coordinator.retry(brain.id)).readiness.state).toBe("ready");
+      expect(harness.service.resumeFoundation).not.toHaveBeenCalled();
+      const pendingSources = remainingState === "pending" ? 1 : 0;
+      expect(harness.service.previewDataset).toHaveBeenCalledTimes(pendingSources);
+      expect(harness.service.ingestManifest).toHaveBeenCalledTimes(pendingSources);
+      if (remainingState === "pending") {
+        expect(harness.service.previewDataset).toHaveBeenCalledWith(
+          brain.id,
+          [join(harness.root, "remaining-selection.txt")],
+          expect.objectContaining({ onProgress: expect.any(Function) })
+        );
+      }
+      expect(harness.service.teachInitialDocumentation).toHaveBeenCalledTimes(1);
+      expect(harness.service.teachInitialCapabilities).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  it.each([undefined, { message: "phase missing", failedAt: "2026-12-05T00:00:00.000Z", retryable: true }])(
+    "rejects retry of a malformed failed phase without rewriting its metadata (%j)",
+    async (failure) => {
+      const harness = await makeHarness();
+      roots.push(harness.root);
+      const brain = await harness.repository.create(
+        { ...DEFAULT_CONFIG, name: "Malformed failure" },
+        { initializing: true }
+      );
+      const plan = await harness.plans.create(brain.id, foundation, []);
+      const planPath = join(harness.repository.brainDirectory(brain.id), "initialization.json");
+      const malformed = JSON.stringify({ ...plan, phase: "failed", failure });
+      await writeFile(planPath, malformed, "utf8");
+
+      await expect(harness.plans.retry(brain.id)).rejects.toThrow(
+        "The initialization recovery failure record is invalid."
+      );
+      expect(await readFile(planPath, "utf8")).toBe(malformed);
+    }
+  );
 
   it("resumes a committed first-dataset cursor without rehashing or duplicate learning", async () => {
     const harness = await makeHarness();

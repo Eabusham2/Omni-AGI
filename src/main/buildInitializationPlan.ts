@@ -457,9 +457,8 @@ export class BuildInitializationPlanStore {
   async retry(brainId: string): Promise<BuildInitializationPlan> {
     return this.update(brainId, (plan) => ({
       ...plan,
-      phase: plan.failure?.phase ?? (plan.tasks.some((task) => task.state !== "complete")
-        ? "initial-learning"
-        : "foundation"),
+      // Pending sources do not prove that the foundation has committed.
+      phase: plan.failure?.phase ?? plan.phase,
       attempt: plan.attempt + 1,
       failure: undefined,
       tasks: plan.tasks.map((task) =>

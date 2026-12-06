@@ -25,6 +25,7 @@ MAX_SAMPLE_SECONDS = 1.0
 MAX_DARWIN_ATTEMPTS = 3
 MAX_PID = (1 << 31) - 1
 _BIRTH = re.compile(r"(?:linux:[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}:[1-9][0-9]{0,19}|darwin:[1-9][0-9]{0,19}:(?:0|[1-9][0-9]{0,5})|win32:[1-9][0-9]{0,19})\Z")
+_DARWIN_NUMERIC_BIRTH = re.compile(r"darwin:([0-9]{1,20}):([0-9]{1,20})\Z")
 
 
 def valid_birth(value: object) -> bool:
@@ -65,6 +66,34 @@ class _ProcessPresenceChanged(ValueError):
         self.observed_rows, self.missing_pids = rows, frozenset(missing_pids)
 
 
+class _InvalidProcessRow(ValueError):
+    """Rejected numeric evidence only; never retain a row or arbitrary text."""
+    def __init__(self, pid, field, value, root_pid):
+        super().__init__("managed process identity/residency is invalid")
+        self.failed_pid = pid if valid_pid(pid) else 0  # Invalid identity sentinel.
+        self.is_root = self.failed_pid != 0 and self.failed_pid == root_pid
+        self.is_required = None  # Bound to the caller's required set below.
+        if field == "birth_token" and type(value) is str:
+            numeric = _DARWIN_NUMERIC_BIRTH.fullmatch(value)
+            if numeric is not None:
+                seconds, microseconds = int(numeric[1]), int(numeric[2])
+                if seconds == 0:
+                    field, value = "birth_seconds", seconds
+                elif microseconds >= 1_000_000:
+                    field, value = "birth_microseconds", microseconds
+        self.invalid_field = field
+        self.invalid_value = self.value_size = None
+        if type(value) is int:
+            if -(1 << 63) <= value <= (1 << 64) - 1:
+                self.value_kind, self.invalid_value = "integer", value
+            else:
+                self.value_kind, self.value_size = "integer_size", value.bit_length()
+        elif type(value) is str:
+            self.value_kind, self.value_size = "text", len(value)
+        else:
+            self.value_kind = "type"  # No repr, string conversion or type name.
+
+
 def _validate_pass(observation: ObservationPass, root_pid: int) -> None:
     rows, present = observation.rows, observation.present_pids
     if not rows or len(rows) > MAX_ROWS or len(present) > MAX_ROWS or root_pid not in rows:
@@ -73,10 +102,16 @@ def _validate_pass(observation: ObservationPass, root_pid: int) -> None:
         raise ValueError("managed process presence inventory is invalid")
     children = {}
     for pid, row in rows.items():
-        if (not valid_pid(pid) or pid != row.pid or type(row.parent_pid) is not int
-                or not 0 <= row.parent_pid <= MAX_PID or type(row.rss_bytes) is not int
-                or not 0 <= row.rss_bytes <= (1 << 53) - 1 or not valid_birth(row.birth_token)):
-            raise ValueError("managed process identity/residency is invalid")
+        if not valid_pid(pid):
+            raise _InvalidProcessRow(pid, "pid", pid, root_pid)
+        if pid != row.pid:
+            raise _InvalidProcessRow(pid, "row_pid", row.pid, root_pid)
+        if type(row.parent_pid) is not int or not 0 <= row.parent_pid <= MAX_PID:
+            raise _InvalidProcessRow(pid, "parent_pid", row.parent_pid, root_pid)
+        if type(row.rss_bytes) is not int or not 0 <= row.rss_bytes <= (1 << 53) - 1:
+            raise _InvalidProcessRow(pid, "rss_bytes", row.rss_bytes, root_pid)
+        if not valid_birth(row.birth_token):
+            raise _InvalidProcessRow(pid, "birth_token", row.birth_token, root_pid)
         if pid != root_pid: children.setdefault(row.parent_pid, []).append(pid)
     pending, seen = [root_pid], set()
     while pending:
@@ -157,6 +192,9 @@ def observe_managed_memory(root_pid: int, *, required_pids=(),
             if len(presence) > MAX_ROWS:
                 raise ValueError("managed process presence inventory exceeds its envelope")
             return ManagedMemoryInventory(root_pid, result, presence)
+        except _InvalidProcessRow as failed:
+            failed.is_required = failed.failed_pid in required
+            raise  # Malformed rows retain their veto, including optional children.
         except _ProcessPresenceChanged as changed:
             if not darwin:
                 raise

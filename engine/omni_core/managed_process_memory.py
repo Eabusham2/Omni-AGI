@@ -109,6 +109,29 @@ def _sampling_failure(reason, error):
                 and type(error.present) is int and error.present in (-1, 0, 1)):
             suffix += " [pid=%d errno=%d received=%d expected=%d root=%d required=%d present=%d]" % (
                 pid, code, received, expected, error.is_root, error.is_required, error.present)
+    row_type = getattr(sys.modules.get("managed_memory_inventory"), "_InvalidProcessRow", None)
+    if row_type is not None and type(error) is row_type:
+        evidence = vars(error)
+        pid, field, value_kind = (evidence.get(name) for name in ("failed_pid", "invalid_field", "value_kind"))
+        value, size = (evidence.get(name, ()) for name in ("invalid_value", "value_size"))
+        root, required = evidence.get("is_root"), evidence.get("is_required")
+        # Revalidate the closed evidence before formatting; even a mutated
+        # internal exception cannot expose raw text, arbitrary reprs or huge ints.
+        if (type(pid) is int and 0 <= pid <= (1 << 31) - 1
+                and type(field) is str and field in {"pid", "row_pid", "parent_pid", "rss_bytes",
+                    "birth_token", "birth_seconds", "birth_microseconds"}
+                and type(value_kind) is str and type(root) is bool and type(required) is bool):
+            numeric = None
+            if value_kind == "integer" and type(value) is int and -(1 << 63) <= value <= (1 << 64) - 1 and size is None:
+                numeric = " value=%d" % value
+            elif (value_kind in {"integer_size", "text"} and value is None
+                    and type(size) is int and 0 <= size <= (1 << 63) - 1):
+                numeric = (" value_bits=%d" if value_kind == "integer_size" else " value_chars=%d") % size
+            elif value_kind == "type" and value is None and size is None:
+                numeric = " value=type"
+            if numeric is not None:
+                suffix += " [pid=%d field=%s root=%d required=%d%s]" % (
+                    pid, field, root, required, numeric)
     return ("managed process family residency unavailable (%s; %s%s); admission must pause" %
         (reason, kind, suffix))[:320]
 
