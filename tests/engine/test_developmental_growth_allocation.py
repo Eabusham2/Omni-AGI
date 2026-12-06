@@ -190,6 +190,56 @@ class DevelopmentalAllocationDataTests(unittest.TestCase):
             standard._allow_substrate_growth(1)
         self.assertEqual(stopped.exception.status["mode"], "developmental-growth-resource-pause")
 
+    def test_growth_callback_defers_maintenance_but_keeps_resource_refusal(self):
+        pressure = status(used=100, pool=10000)
+        pressure["memoryPressure"] = True
+        owner = admission(pressure)
+        owner.memory = types.SimpleNamespace(_admitting=True)
+        maintenance = []
+        owner._maintain_neural_state_resources = lambda: maintenance.append(True)
+        with self.assertRaises(DataPause) as stopped:
+            owner._allow_substrate_growth(37)
+        self.assertEqual(maintenance, [])
+        self.assertTrue(owner.memory._admitting)
+        self.assertEqual(stopped.exception.status["estimatedGrowthBytes"], 37)
+        self.assertEqual(stopped.exception.status["estimatedRamBytes"], 37)
+        self.assertEqual(stopped.exception.status["estimatedWriteBytes"], 74)
+        self.assertTrue(stopped.exception.status["memoryPressure"])
+
+    def test_growth_callback_resamples_transient_pressure_without_source_traversal(self):
+        pressure = status(used=100, pool=10000)
+        pressure["memoryPressure"] = True
+        owner = admission(pressure)
+        owner.memory = types.SimpleNamespace(_admitting=True)
+        maintenance = []
+        owner._maintain_neural_state_resources = lambda: maintenance.append(True)
+
+        def readings():
+            owner.resource_policy.value["memoryPressure"] = False
+            return owner.resource_policy.status()
+
+        owner._resource_readings = readings
+        self.assertTrue(owner._allow_substrate_growth(37))
+        self.assertEqual(maintenance, [])
+        self.assertTrue(owner.memory._admitting)
+        self.assertIsNone(owner.growth_pause)
+
+    def test_growth_outside_admission_still_reclaims_before_resampling(self):
+        pressure = status(used=100, pool=10000)
+        pressure["memoryPressure"] = True
+        owner = admission(pressure)
+        owner.memory = types.SimpleNamespace(_admitting=False)
+        maintenance = []
+
+        def reclaim():
+            maintenance.append(True)
+            owner.resource_policy.value["memoryPressure"] = False
+
+        owner._maintain_neural_state_resources = reclaim
+        self.assertTrue(owner._allow_substrate_growth(37))
+        self.assertEqual(maintenance, [True])
+        self.assertIsNone(owner.growth_pause)
+
     def test_actual_worker_dispatch_handler_preserves_lock_and_resource_payload(self):
         worker_tree = ast.parse((ROOT / "engine" / "worker.py").read_text())
         worker = next(node for node in worker_tree.body if isinstance(node, ast.ClassDef) and node.name == "Worker")
@@ -436,8 +486,11 @@ class DevelopmentalAllocationDataTests(unittest.TestCase):
         manager = next(node for node in source.body if isinstance(node, ast.ClassDef) and node.name == "DeviceResourceManager")
         method = next(copy.deepcopy(node) for node in manager.body if isinstance(node, ast.FunctionDef) and node.name == "device_budget")
         actual_class = ast.ClassDef(name="DeviceBudget", bases=[], keywords=[], body=[method], decorator_list=[])
+        storage = ast.parse((ROOT / "engine" / "omni_core" / "accelerator_storage.py").read_text())
+        backends = next(copy.deepcopy(node) for node in storage.body if isinstance(node, ast.Assign)
+            and any(isinstance(target, ast.Name) and target.id == "OPTIONAL_STORAGE_BACKENDS" for target in node.targets))
         environment = {"time": types.SimpleNamespace(monotonic=lambda: 1.)}
-        exec(compile(ast.fix_missing_locations(ast.Module(body=[actual_class], type_ignores=[])),
+        exec(compile(ast.fix_missing_locations(ast.Module(body=[backends, actual_class], type_ignores=[])),
             "extracted-device-budget", "exec"), environment)
         target = environment["DeviceBudget"]()
         target._sampled_at = 1.

@@ -14153,10 +14153,14 @@ class AdaptiveBrain:
             # First spill eligible scratch, then sample the same projected
             # growth again. A successful spill must not leave this operation
             # falsely marked blocked from the pre-spill reading.
-            try:
-                self._maintain_neural_state_resources()
-            except NeuralStateResourcePause:
-                pass
+            # Ultra's growth callback holds its source admission fence.
+            # Maintenance traverses that same source's paged attention and
+            # must wait for an outer safe boundary, not reenter its cache.
+            if not getattr(getattr(self, "memory", None), "_admitting", False):
+                try:
+                    self._maintain_neural_state_resources()
+                except NeuralStateResourcePause:
+                    pass
             policy = self.resource_policy.status(
                 estimated_write_bytes=estimated_bytes * 2,
                 estimated_ram_bytes=estimated_bytes,
