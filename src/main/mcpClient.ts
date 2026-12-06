@@ -2271,7 +2271,7 @@ export class McpClientService {
         ...(this.taskStore ? { tasks: {} } : {}),
         ...(this.standardHost.roots ? { roots: { listChanged: true } } : {}),
         ...(this.appHost ? { extensions: { [MCP_APP_EXTENSION]: { mimeTypes: [MCP_APP_MIME] } } } : {}) },
-      clientInfo: { name: "Omni AGI Studio", version: "3.0.1" }
+      clientInfo: { name: "Omni AGI Studio", version: "3.0.2" }
     }, signal, undefined, checkStudioReconnect));
     if (typeof result.protocolVersion !== "string" || !SUPPORTED_MCP_PROTOCOL_VERSIONS.has(result.protocolVersion)) {
       throw new Error("MCP server selected an unsupported protocol version.");
