@@ -1,12 +1,18 @@
-import { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rename, rm, statfs, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  ensureDiskReserve,
   extractStreamingZip,
   writeStreamingZip,
   type StreamingZipSource
 } from "../src/main/streamingZip";
+
+vi.mock("node:fs/promises", async original => {
+  const actual = await original<typeof import("node:fs/promises")>();
+  return { ...actual, statfs: vi.fn(actual.statfs) };
+});
 
 describe("streaming ZIP/ZIP64 container", () => {
   const roots: string[] = [];
@@ -15,6 +21,40 @@ describe("streaming ZIP/ZIP64 container", () => {
     await Promise.all(
       roots.splice(0).map((root) => rm(root, { recursive: true, force: true }))
     );
+  });
+
+  // Catches the retired implicit 2 GiB/percentage floor rejecting tiny writes.
+  it("admits projected writes below 1 GiB free without inventing a leftover-space reserve", async () => {
+    const root = await mkdtemp(join(tmpdir(), "omni-disk-write-fit-"));
+    roots.push(root);
+    const actual = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+    const measured = await actual.statfs(root, { bigint: true });
+    vi.mocked(statfs).mockResolvedValueOnce({ ...measured, blocks: 512n * 1024n ** 3n,
+      bavail: 1024n ** 3n, bsize: 1n });
+    await expect(ensureDiskReserve(root, 65536)).resolves.toBeUndefined();
+  });
+
+  it("admits an exact write fit but refuses writes exceeding actual free bytes", async () => {
+    const root = await mkdtemp(join(tmpdir(), "omni-disk-exact-fit-"));
+    roots.push(root);
+    const actual = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+    const measured = { ...await actual.statfs(root, { bigint: true }), blocks: 512n * 1024n ** 3n,
+      bavail: 1024n ** 3n, bsize: 1n };
+    vi.mocked(statfs).mockResolvedValueOnce(measured);
+    await expect(ensureDiskReserve(root, 1024n ** 3n)).resolves.toBeUndefined();
+    vi.mocked(statfs).mockResolvedValueOnce(measured);
+    await expect(ensureDiskReserve(root, 1024n ** 3n + 1n)).rejects.toThrow();
+    vi.mocked(statfs).mockResolvedValueOnce(measured);
+    await expect(ensureDiskReserve(root, -1n)).rejects.toThrow();
+  });
+
+  it("keeps a caller-selected reserve refusal authoritative before writing an archive", async () => {
+    const root = await mkdtemp(join(tmpdir(), "omni-disk-selected-reserve-"));
+    roots.push(root);
+    await expect(writeStreamingZip(join(root, "refused.omni"), [{ name: "data.txt", contents: Buffer.from("fixture") }], {
+      checkDisk: async () => { throw new Error("explicit user reserve cannot be preserved"); }
+    })).rejects.toThrow("explicit user reserve cannot be preserved");
+    expect(await readdir(root)).toEqual([]);
   });
 
   it("streams more entries than the retired 4,096-file archive ceiling", async () => {

@@ -29,8 +29,8 @@ android {
         applicationId = "ai.omniagi.companion"
         minSdk = 26
         targetSdk = 35
-        versionCode = 30003
-        versionName = "3.0.3"
+        versionCode = 30004
+        versionName = "3.0.4"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 

@@ -16,6 +16,7 @@ import { pipeline } from "node:stream/promises";
 import { Transform } from "node:stream";
 import { createInflateRaw } from "node:zlib";
 import * as archiveZlib from "node:zlib";
+import { MANDATORY_FREE_DISK_BYTES } from "./diskSpace";
 
 const UINT16_MAX = 0xffff;
 const UINT32_MAX = 0xffff_ffff;
@@ -28,8 +29,6 @@ const ZIP_END = 0x06054b50;
 const ZIP64_EXTRA = 0x0001;
 const UTF8_AND_DESCRIPTOR_FLAGS = 0x0808;
 const UNIX_REGULAR_FILE_ATTRIBUTES = (0o100600 * 0x1_0000) >>> 0;
-const MINIMUM_DISK_RESERVE = 256n * 1024n * 1024n;
-const MAXIMUM_DISK_RESERVE = 2n * 1024n * 1024n * 1024n;
 
 export interface StreamingZipSource {
   name: string;
@@ -256,12 +255,9 @@ export async function ensureDiskReserve(
   await mkdir(path, { recursive: true });
   const filesystem = await statfs(path, { bigint: true });
   const available = filesystem.bavail * filesystem.bsize;
-  const capacity = filesystem.blocks * filesystem.bsize;
-  const reserve = [
-    MINIMUM_DISK_RESERVE,
-    capacity / 100n,
-    MAXIMUM_DISK_RESERVE
-  ].sort((left, right) => (left < right ? -1 : left > right ? 1 : 0))[1]!;
+  // Shared default policy has no implicit leftover-space floor. Any explicit
+  // user reserve remains the caller's authoritative operation.checkDisk gate.
+  const reserve = BigInt(MANDATORY_FREE_DISK_BYTES);
   const required =
     typeof additionalBytes === "bigint" ? additionalBytes : BigInt(additionalBytes);
   if (required < 0n || available < required + reserve) {

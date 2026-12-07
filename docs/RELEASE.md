@@ -48,6 +48,14 @@ release-integrity, and UI-contract selection on each desktop platform. This
 is a documented coverage boundary, not a claim that large-scale training,
 retention, or every application feature has passed live acceptance.
 
+Before cutting a tag, run `npm run test:training:simulated` with `OMNI_PYTHON`
+pointing to the release-lock Python environment. Its fixed Mini 0.10/0.30/0.55,
+Basic, Standard and Ultra sweep has a 55-second total limit. It exercises real
+initialization/task/progress orchestration, SQLite quota checks and simulated
+save/retry/finishing-replay flows. Neural updates, residency observations and
+origin ownership are simulated; it neither trains a model nor validates actual
+private neural checkpoints, numerical learning or device performance.
+
 The Android release job runs unit tests and a host-backed API 35 emulator test
 that pairs, streams a visible chat turn, and streams a 2 MiB attachment. It
 publishes the verified installable debug-signed APK and a separately named
