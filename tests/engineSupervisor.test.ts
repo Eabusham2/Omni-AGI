@@ -90,8 +90,17 @@ class FakeWorker extends EventEmitter {
   });
 }
 
+function fakeWorkerOptions() {
+  return {
+    appPath: process.cwd(),
+    // A fixture PID can belong to an unrelated process on the runner.
+    // Fixtures that exercise cooperative cancellation inject their own sender.
+    sendSignal: () => { throw new Error("Fake worker has no OS signal transport"); }
+  };
+}
+
 function supervisorWith(worker: FakeWorker): EngineSupervisor {
-  const supervisor = new EngineSupervisor({ appPath: process.cwd() });
+  const supervisor = new EngineSupervisor(fakeWorkerOptions());
   (
     supervisor as unknown as {
       child: ChildProcessWithoutNullStreams;
@@ -101,7 +110,7 @@ function supervisorWith(worker: FakeWorker): EngineSupervisor {
 }
 
 function supervisedSupervisorWith(worker: FakeWorker): EngineSupervisor {
-  const supervisor = new EngineSupervisor({ appPath: process.cwd() });
+  const supervisor = new EngineSupervisor(fakeWorkerOptions());
   (
     supervisor as unknown as {
       superviseChild(child: ChildProcessWithoutNullStreams): unknown;
@@ -112,7 +121,7 @@ function supervisedSupervisorWith(worker: FakeWorker): EngineSupervisor {
 
 function inspectionSupervisorWith(worker: FakeWorker): EngineSupervisor {
   const supervisor = new EngineSupervisor(
-    { appPath: process.cwd() },
+    fakeWorkerOptions(),
     "inspection"
   );
   (
