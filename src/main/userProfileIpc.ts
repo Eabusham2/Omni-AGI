@@ -24,6 +24,8 @@ export function registerUserProfileIpc(deps: {
   personalization?: Pick<BrainPersonalizationService, "check" | "start">;
   linkedVault?: Pick<LinkedObsidianVaultService, "status" | "link" | "unlink" | "setEnabled" | "setAutoSync">;
   selectLinkedVault?(): Promise<string | null>;
+  vaultProviderRoot?: Pick<LinkedObsidianVaultService,"withProviderRoot">;
+  confirmVaultProvider?(event: IpcMainInvokeEvent, details: string): Promise<boolean>;
 }): () => void {
   const pendingImports = new Map<number, Promise<UserProfileVaultImportOutcome>>();
   const pendingAiImports = new Map<number, Promise<UserProfileAiExportImportOutcome>>();
@@ -175,6 +177,20 @@ export function registerUserProfileIpc(deps: {
     const id = args.length ? brainId(args) : undefined;
     return vault().status(id);
   });
+  let providerBusy = false;
+  deps.ipc.handle(IPC.vaultProvider.run, async (event, ...args: unknown[]) => {
+    deps.requireTrustedSender(event);
+    if (args.length !== 1 || !deps.vaultProviderRoot || !deps.confirmVaultProvider) throw new Error("Vault providers require desktop settings.");
+    if (providerBusy) throw new Error("Finish the current vault operation first.");
+    providerBusy = true;
+    try {
+      const { readProviderRequest, runVaultProvider } = await import("./vaultProviders");
+      const req = readProviderRequest(args[0]);
+      return await deps.vaultProviderRoot.withProviderRoot((root, guard) => runVaultProvider(root, req, async () => {
+        deps.requireTrustedSender(event); await guard();
+      }, detail => deps.confirmVaultProvider!(event, detail)));
+    } finally { providerBusy = false; }
+  });
   let pendingLink: Promise<LinkedObsidianVaultOutcome> | undefined;
   deps.ipc.handle(IPC.userProfile.linkObsidianVault, (event, ...args: unknown[]) => {
     deps.requireTrustedSender(event);
@@ -218,6 +234,7 @@ export function registerUserProfileIpc(deps: {
   });
   return () => {
     for (const pending of pendingMaterialImports.values()) pending.controller.abort(new Error("Profile attachment connection closed."));
+    deps.ipc.removeHandler(IPC.vaultProvider.run);
     for (const channel of Object.values(IPC.userProfile)) deps.ipc.removeHandler(channel);
   };
 }

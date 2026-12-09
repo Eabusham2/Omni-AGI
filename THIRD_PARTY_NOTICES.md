@@ -204,3 +204,5 @@ positive-residual sampling method is attributed to Leviathan, Kalman and
 Matias, <https://arxiv.org/abs/2211.17192>. The current Omni evaluation is not
 enabled in normal inference and makes no upstream-equivalent speed claim.
 See `docs/v2/native-drafting.md` for the measured result and limits.
+
+The optional desktop Git vault transport uses isomorphic-git (MIT); its license is included at `licenses/isomorphic-git.md`. Obsidian Headless is optional software installed separately by the user and is not bundled.

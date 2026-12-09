@@ -1,6 +1,7 @@
 import type { LinkedObsidianVaultStatus } from "../../shared/userProfile";
 import { useWorkspacePresentation } from "./WorkspaceDomScope";
 import type { LinkedVaultApi } from "./linkedVaultControls";
+import { VaultProviderControls } from "./VaultProviderControls";
 import { useLinkedVaultStatus } from "./useLinkedVaultStatus";
 
 /** Global connection/learning settings, never a per-brain access checkbox. */
@@ -37,9 +38,10 @@ export function LinkedVaultControls({ api, disabled = false, onInteract }: {
   const presentation = useWorkspacePresentation();
   const { controller, state } = useLinkedVaultStatus(api, undefined, presentation.visible && presentation.focused);
   if (!api?.vaultStatus || !api.linkObsidianVault || !api.unlinkObsidianVault) return null;
-  return <LinkedVaultControlsView status={state.status} loading={state.loading} busy={state.busy} error={state.error} disabled={disabled}
+  return <><LinkedVaultControlsView status={state.status} loading={state.loading} busy={state.busy} error={state.error} disabled={disabled}
     onLink={() => { onInteract?.(); void controller.link(); }} onUnlink={() => { onInteract?.(); void controller.unlink(); }}
-    onAutoSync={api.setVaultAutoSync ? enabled => { onInteract?.(); void controller.setAutoSync(enabled); } : undefined} />;
+    onAutoSync={api.setVaultAutoSync ? enabled => { onInteract?.(); void controller.setAutoSync(enabled); } : undefined} />
+    {state.status?.linked && api.runVaultProvider ? <VaultProviderControls key={state.status.vaultName} run={api.runVaultProvider} disabled={disabled || state.busy} /> : null}</>;
 }
 
 export function LinkedVaultAccessView({ status, busy = false, error = "", onChange }: {

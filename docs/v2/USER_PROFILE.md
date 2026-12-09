@@ -162,3 +162,10 @@ information already shared in a conversation, learned by a brain, exported or
 saved in a backup. Keep those copies in mind when deciding what to share.
 
 Return to the [user guide](USER_GUIDE.md).
+
+### Cloud vaults and Git repositories
+
+In **About you**, link a local vault folder, then open **Cloud sync and Git / GitHub**. Network transfers are manual; **Auto-sync** controls learning from saved local notes, not remote access. A brain's vault permissions remain separate. The desktop host owns these controls, not a model or mobile companion.
+
+- **Obsidian Sync:** Install [official Obsidian Headless](https://help.obsidian.md/headless) (Node 22+; active Sync subscription). In your terminal run `ob login`, then `ob sync-setup --vault "Vault name" --path "/path/to/copy"` for a dedicated local copy, including the encryption password if requested. Link that copy and choose **Sync with Obsidian now**. For continuous sync, use `ob sync --continuous --path "/path/to/copy"` yourself instead of running the app's one-time sync concurrently. [Obsidian warns](https://help.obsidian.md/sync/headless) to back up first and never use desktop Sync and Headless Sync on the same device. If desktop Sync is already running, link its local folder instead and let Obsidian transfer changes. Do not combine Git and Obsidian Sync on one folder.
+- **Git / GitHub:** Link an existing, ordinary Git checkout with its own `.git` directory. Inspect the branch and changes, stage visible Markdown/text note changes, commit locally, fast-forward a clean checkout or push committed history to the same-named branch of its HTTPS `origin`. Private GitHub repositories accept an optional fine-grained Contents token; it is used for one request and not saved. GitHub pushes share **the entire committed branch history**, including previously committed non-notes. Non-note or hidden staged files, unsupported remotes, linked worktrees, symlinks and conflicting histories require a separate Git client. No force pushes, automatic merging, hooks or shell commands. Use the existing GitHub / GitHub read-only MCP preset for broader GitHub repository, issue and pull-request access.

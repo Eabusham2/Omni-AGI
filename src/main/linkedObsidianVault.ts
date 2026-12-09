@@ -297,6 +297,18 @@ export class LinkedObsidianVaultService {
       watcher.on("error", () => this.schedule()); this.extraWatchers.set(path, watcher);
     }
   }
+  /** Only the trusted desktop settings bridge receives this short-lived scope. */
+  async withProviderRoot<T>(work: (root: string, current: () => Promise<void>) => Promise<T>): Promise<T> {
+    await this.ensure();
+    const root = this.state.root, epoch = this.state.epoch;
+    if (!root) throw new Error("Link a vault folder first.");
+    const current = async () => {
+      if (this.disposed || this.state.epoch !== epoch || this.state.root?.path !== root.path) throw changed();
+      await this.verifyRoot(root);
+    };
+    await current();
+    return work(root.path, current);
+  }
   async status(brainId?: string): Promise<LinkedObsidianVaultStatus> {
     return this.safe(async () => {
       await this.ensure(); const eligible = brainId !== undefined && ID.test(brainId) && (await this.options.repository.get(brainId)).config.personalized === true;

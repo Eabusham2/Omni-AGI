@@ -81,7 +81,10 @@ export interface UserProfilePersonalizationResult {
   revision: number;
   jobId?: string;
 }
+export type VaultProviderRequest = { action: "obsidian" | "status" | "stage" | "commit" | "pull" | "push"; message?: string; token?: string };
 export interface UserProfileApi {
+  /** Local desktop settings only, never connected to brain or hosted RPC. */
+  runVaultProvider?(request: VaultProviderRequest): Promise<string>;
   get(): Promise<UserProfileSnapshot>;
   save(request: UserProfileSaveRequest): Promise<UserProfileSnapshot>;
   clear(request: UserProfileClearRequest): Promise<UserProfileSnapshot>;

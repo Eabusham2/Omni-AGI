@@ -1,7 +1,7 @@
 import type { LinkedObsidianVaultStatus, UserProfileApi } from "../../shared/userProfile";
 import { conciseUiMessage } from "./uiPresentation";
 
-export type LinkedVaultApi = Pick<UserProfileApi, "vaultStatus" | "linkObsidianVault" | "unlinkObsidianVault" | "setVaultAccess" | "setVaultAutoSync">;
+export type LinkedVaultApi = Pick<UserProfileApi, "runVaultProvider" | "vaultStatus" | "linkObsidianVault" | "unlinkObsidianVault" | "setVaultAccess" | "setVaultAutoSync">;
 export interface LinkedVaultControlState { status?: LinkedObsidianVaultStatus; loading: boolean; busy: boolean; error: string }
 export const LINKED_VAULT_CHANGED_EVENT = "omni:linked-vault-changed";
 

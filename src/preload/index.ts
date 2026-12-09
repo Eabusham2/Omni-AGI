@@ -232,6 +232,7 @@ const api: OmniApi = {
     checkResources: request => invoke(IPC.userProfile.checkResources, request),
     checkPersonalization: brainId => invoke(IPC.userProfile.checkPersonalization, brainId),
     personalize: brainId => invoke(IPC.userProfile.personalize, brainId),
+    ...(!hostedRenderer ? { runVaultProvider: (request: import("../shared/userProfile").VaultProviderRequest) => invoke<string>(IPC.vaultProvider.run, request) } : {}),
     vaultStatus: brainId => brainId === undefined ? invoke(IPC.userProfile.vaultStatus) : invoke(IPC.userProfile.vaultStatus, brainId),
     linkObsidianVault: () => invoke(IPC.userProfile.linkObsidianVault),
     unlinkObsidianVault: () => invoke(IPC.userProfile.unlinkObsidianVault),

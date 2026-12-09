@@ -3439,6 +3439,15 @@ async function bootstrap(): Promise<void> {
     discardPersonalMaterial: request => userProfile.discardAttachments(request),
     personalization: brainPersonalization,
     linkedVault,
+    vaultProviderRoot: linkedVault,
+    confirmVaultProvider: async (event, detail) => {
+      const owner = BrowserWindow.fromWebContents(event.sender);
+      if (!owner || owner.isDestroyed()) return false;
+      const answer = await dialog.showMessageBox(owner, { type: "question", title: "Vault connection",
+        message: "Allow this vault operation?", detail, buttons: ["Cancel", "Continue"], cancelId: 0, defaultId: 0, noLink: true });
+      requireTrustedSender(event);
+      return answer.response === 1;
+    },
     selectLinkedVault: async () => {
       const options: Electron.OpenDialogOptions = { title: "Link Obsidian vault · choose the vault folder", properties: ["openDirectory"] };
       const selection = mainWindow && !mainWindow.isDestroyed()
