@@ -7,6 +7,18 @@ const MAX_RETAINED_BYTES = 4 * 1024 * 1024;
 const MAX_RETAINED_RECORDS = 256;
 const sourceKey = (origin: Pick<McpRequestOrigin, "brainId" | "serverId">) => JSON.stringify([origin.brainId, origin.serverId]);
 const sensitiveKey = /^(?:authorization|proxy-authorization|cookie|set-cookie|password|passwd|secret|client[_-]?secret|api[_-]?key|access[_-]?token|refresh[_-]?token|bearer[_-]?token|session[_-]?token|view[_-]?token|private[_-]?key)$/i;
+
+/** A JSON string can itself contain serialized JSON. Keep both forms private. */
+export function mcpSecretVariants(values: readonly string[]): string[] {
+  const variants = new Set<string>();
+  for (const value of values) {
+    if (typeof value !== "string" || !value.length) continue;
+    variants.add(value);
+    variants.add(JSON.stringify(value).slice(1, -1));
+  }
+  return [...variants].sort((a, b) => b.length - a.length);
+}
+
 export interface McpDiagnosticOptions {
   requireAccess(origin: McpRequestOrigin): void;
   /** Reads configured secret snapshots only. Never refresh/connect or return them to UI. */
@@ -68,12 +80,20 @@ export class McpDiagnosticService {
       if (!MCP_LOG_LEVELS.includes(input.level as McpLogLevel) || !Object.hasOwn(input, "data") ||
           input.logger !== undefined && (typeof input.logger !== "string" || input.logger.length > 256 || /[\0\r\n]/.test(input.logger)) ||
           Object.keys(input).some(key => !["level", "logger", "data", "_meta"].includes(key))) throw new Error("Invalid MCP logging level/logger/data.");
-      const raw = this.json(input), secrets = [...privateSecrets, ...await this.options.knownSecrets(origin)].filter(value => typeof value === "string" && value.length).sort((a, b) => b.length - a.length);
+      const raw = this.json(input), secrets = mcpSecretVariants([...privateSecrets, ...await this.options.knownSecrets(origin)]);
       this.checked(origin, signal); let redactionApplied = false;
       const text = (value: string) => { let result = value; for (const secret of secrets) if (result.includes(secret)) { result = result.split(secret).join("[redacted]"); redactionApplied = true; }
         const safe = result.replace(/\bBearer\s+[A-Za-z0-9._~+\/-]+=*/gi, "Bearer [redacted]"); if (safe !== result) redactionApplied = true; return safe; };
-      const redact = (value: unknown): unknown => typeof value === "string" ? text(value) : Array.isArray(value) ? value.map(redact) : value && typeof value === "object"
-        ? Object.fromEntries(Object.entries(value).map(([key, child]) => { if (sensitiveKey.test(key)) { redactionApplied = true; return [text(key), "[redacted]"]; } return [text(key), redact(child)]; })) : value;
+      const redact = (value: unknown): unknown => {
+        if (typeof value === "string") return text(value);
+        if (Array.isArray(value)) return value.map(redact);
+        if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([key, child]) => {
+          if (sensitiveKey.test(key)) { redactionApplied = true; return [text(key), "[redacted]"]; }
+          return [text(key), redact(child)];
+        }));
+        if (secrets.includes(String(value))) { redactionApplied = true; return "[redacted]"; }
+        return value;
+      };
       let data = redact(input.data), logger = input.logger === undefined ? undefined : text(input.logger as string);
       try { this.json(data); } catch { data = { redacted: true, reason: "Sanitized log exceeded its bounded envelope; raw data was not retained." }; redactionApplied = true; }
       const record: McpDiagnosticRecord = { format: "omni-mcp-diagnostic", version: 1, sequence: ++this.sequence, observedAt: new Date(now).toISOString(),

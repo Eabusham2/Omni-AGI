@@ -14,3 +14,15 @@ export function mcpEnvironment(value: unknown): Record<string, string> {
 }
 
 export const mcpEnvironmentKey = (serverId: string): string => `mcp:environment:${serverId}`;
+
+// Local bridges mix credentials and settings in the same vault record. Keep
+// unfamiliar values private by default; even a flag literal can be a real PIN
+// or token when the variable identifies a credential.
+const credentialName = /token|secret|pass(?:word|wd|phrase)?|credential|auth|cookie|bearer|session|key|(?:^|_)(?:pat|pin|pwd)(?:_|$)/i;
+const settingLiteral = /^(?:[01]|true|false|yes|no|on|off|trace|debug|info|notice|warn(?:ing)?|error|fatal|development|production|staging|test)$/i;
+
+export function mcpEnvironmentSecrets(environment: Record<string, string>): string[] {
+  return Object.entries(environment)
+    .filter(([name, value]) => credentialName.test(name) || !settingLiteral.test(value))
+    .map(([, value]) => value);
+}

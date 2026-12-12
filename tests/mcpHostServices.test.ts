@@ -111,6 +111,16 @@ it("rejects invalid/oversized/accessor logs and isolates revoked async secret re
   expect(diagnostic.page("first", "fixture")).toMatchObject({ records: [], rejected: 4 }); diagnostic.close();
 });
 
+it("masks numeric and JSON-escaped credentials in structured diagnostic data before publishing", async () => {
+  const diagnostic = new McpDiagnosticService({ requireAccess: () => undefined,
+    knownSecrets: async () => ["743621", 'quoted"secret'], admit: async () => undefined });
+  const observe = vi.fn(); diagnostic.subscribe(observe);
+  await diagnostic.receive(connection, { level: "info", data: [743621, 42, { detail: 'quoted\\"secret' }] }, signal());
+  expect(diagnostic.page("first", "fixture").records[0]?.data).toEqual(["[redacted]", 42, { detail: "[redacted]" }]);
+  expect(observe.mock.calls[0]?.[0].data).toEqual(["[redacted]", 42, { detail: "[redacted]" }]);
+  diagnostic.close();
+});
+
 it("reports rate suppression and bounded retention honestly with paged process-only history", async () => {
   let now = 1000;
   const diagnostic = new McpDiagnosticService({ requireAccess: () => undefined, knownSecrets: async () => [], admit: async () => undefined, now: () => now });

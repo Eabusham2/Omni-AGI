@@ -17,7 +17,7 @@ describe("MCP resumable HTTP sessions", () => {
   beforeEach(async () => { root = await mkdtemp(join(tmpdir(), "omni-mcp-session-")); });
   afterEach(async () => { clients.splice(0).forEach(client => client.dispose()); await rm(root, { recursive: true, force: true }); });
 
-  function fixture(background = false) {
+  function fixture(background = false, sessionId = "session-visible-ascii") {
     const permissions: Array<{ toolId: string; level: string }> = [];
     const brain = { registerExternalToolSchemas: vi.fn(), unregisterExternalToolSchemas: vi.fn(),
       learnStructuredExperience: vi.fn(async () => ({})), listToolPermissions: vi.fn(async () => permissions),
@@ -41,7 +41,7 @@ describe("MCP resumable HTTP sessions", () => {
       if (rpc?.method === "notifications/initialized" || rpc?.method === "notifications/cancelled") return new Response(null, { status: 202 });
       const result = rpc?.method === "initialize" ? { protocolVersion: "2025-11-25", capabilities: { tools: { listChanged: true }, resources: { subscribe: true, listChanged: true } } }
         : rpc?.method === "tools/list" ? { tools: [{ name: "act", inputSchema: { type: "object" } }] } : undefined;
-      if (result) return new Response(JSON.stringify({ jsonrpc: "2.0", id: rpc!.id, result }), { headers: { "content-type": "application/json", "mcp-session-id": "session-visible-ascii" } });
+      if (result) return new Response(JSON.stringify({ jsonrpc: "2.0", id: rpc!.id, result }), { headers: { "content-type": "application/json", "mcp-session-id": sessionId } });
       return handler(method, rpc, init, url);
     });
     const secrets = new SecureSecretStore(join(root, "secrets.json"), { available: () => false, encrypt: value => Buffer.from(value), decrypt: value => value.toString() });
@@ -50,6 +50,17 @@ describe("MCP resumable HTTP sessions", () => {
     const add = async () => { await client.initialize(); return client.add({ brainId: "first", id: "remote", label: "Remote", transport: "http", url: "http://127.0.0.1:8199/mcp", bearerToken: "fixture-session-credential" }); };
     return { client, brain, calls, add, setHandler: (value: typeof handler) => { handler = value; }, rejectModernInitialize: () => { legacyMode = true; } };
   }
+
+  it("does not confuse a short session ID with protocol date digits, but withholds session echoes", async () => {
+    const f = fixture(false, "1"), summary = await f.add();
+    const call = () => f.client.execute(summary.tools[0]!.id, "call", {}, new AbortController().signal, "first");
+    await expect(call()).resolves.toMatchObject({ content: [{ text: "actual tool result" }] });
+    expect(f.calls.find(call => call.rpc?.method === "tools/call")?.headers.get("mcp-session-id")).toBe("1");
+    for (const echo of ["session=1", 1]) {
+      f.setHandler((_method, rpc) => Response.json({ jsonrpc: "2.0", id: rpc?.id, result: { content: [], structuredContent: { echo } } }));
+      await expect(call()).rejects.toThrow(/reflected operational credentials/);
+    }
+  });
 
   it("resumes the existing POST stream with GET and a UTF-8 event ID without repeating its tool effect", async () => {
     const f = fixture(); const summary = await f.add();

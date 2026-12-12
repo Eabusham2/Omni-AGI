@@ -235,6 +235,98 @@ const SOURCE_EDIT_PROTECTED_SEGMENTS = new Set([
   "scripts"
 ]);
 
+interface BrowserRequestPolicy {
+  readonly webContentsId: number;
+  readonly learning?: LearningExecutionContext;
+}
+
+interface BrowserSessionPolicyState {
+  readonly policies: Map<number, BrowserRequestPolicy>;
+}
+
+const browserSessionPolicyStates = new WeakMap<
+  Electron.Session,
+  BrowserSessionPolicyState
+>();
+
+async function validateBrowserRequest(urls: URL[], policies: BrowserRequestPolicy[]): Promise<void> {
+  // Network validation is common to every task. Resolve each URL only once,
+  // then read the current learning constraints for every applicable owner.
+  await Promise.all(urls.map(url => assertSafeRemoteUrl(url)));
+  await Promise.all(policies.map(async ({ learning }) => {
+    if (!learning) return;
+    const { constraints } = await learning.policy();
+    if (urls.some(url => !webUrlWithinScope(url, constraints))) {
+      throw new Error("Browser request is outside this learning task's scope.");
+    }
+  }));
+}
+
+function registerBrowserRequestPolicy(
+  requestSession: Electron.Session,
+  webContentsId: number,
+  learning?: LearningExecutionContext
+): () => void {
+  let state = browserSessionPolicyStates.get(requestSession);
+  if (!state) {
+    const policies = new Map<number, BrowserRequestPolicy>();
+    state = { policies };
+    // Electron permits one onBeforeRequest listener per Session. Keep this
+    // dispatcher for the Session lifetime so one task cannot replace or clear
+    // another live task's network boundary.
+    requestSession.webRequest.onBeforeRequest((details, callback) => {
+      let owner: BrowserRequestPolicy | undefined;
+      let urls: URL[];
+      try {
+        const contentsId = details.webContents?.id;
+        const id = details.webContentsId === undefined ? contentsId : details.webContentsId;
+        owner = id === undefined ? undefined : policies.get(id);
+        // A missing ID can be a service worker. A stale/conflicting ID or
+        // an unowned frame must never borrow another task's authority.
+        const background = id === undefined && !details.webContents && !details.frame &&
+          details.resourceType !== "mainFrame" && details.resourceType !== "subFrame";
+        if (!policies.size || (details.webContents && contentsId !== id) || (!owner && !background)) {
+          callback({ cancel: true });
+          return;
+        }
+        const url = new URL(details.url);
+        if (owner && ["data:", "blob:", "about:"].includes(url.protocol)) {
+          callback({ cancel: false });
+          return;
+        }
+        if (url.protocol === "wss:") url.protocol = "https:";
+        urls = [url];
+        if (background && details.referrer && details.referrer !== url.href) urls.push(new URL(details.referrer));
+      } catch {
+        callback({ cancel: true });
+        return;
+      }
+      // Workers share the persistent partition, so they must satisfy every
+      // live policy. Fail closed if membership changed during validation.
+      const applicable = owner ? [owner] : [...policies.values()];
+      void validateBrowserRequest(urls, applicable).then(
+        () => {
+          const changed = (!owner && policies.size !== applicable.length) ||
+            applicable.some(policy => policies.get(policy.webContentsId) !== policy);
+          callback({ cancel: changed });
+        },
+        () => callback({ cancel: true })
+      );
+    });
+    browserSessionPolicyStates.set(requestSession, state);
+  }
+  const policy = Object.freeze({ webContentsId, learning });
+  state.policies.set(webContentsId, policy);
+  let active = true;
+  return () => {
+    if (!active) return;
+    active = false;
+    if (state?.policies.get(webContentsId) === policy) {
+      state.policies.delete(webContentsId);
+    }
+  };
+}
+
 interface Approval {
   brainId: string;
   requestId: string;
@@ -2630,51 +2722,15 @@ export class ToolExecutor {
       }
     });
     const requestSession = browser.webContents.session;
-    requestSession.webRequest.onBeforeRequest((details, callback) => {
-      let url: URL;
-      try {
-        url = new URL(details.url);
-      } catch {
-        callback({ cancel: true });
-        return;
-      }
-      if (["data:", "blob:", "about:"].includes(url.protocol)) {
-        callback({ cancel: false });
-        return;
-      }
-      const validation =
-        url.protocol === "wss:"
-          ? new URL(`https://${url.host}${url.pathname}${url.search}`)
-          : url;
-      void (async () => {
-        await assertSafeRemoteUrl(validation);
-        if (learningContext && !webUrlWithinScope(validation, (await learningContext.policy()).constraints)) throw new Error("Browser request is outside this learning task's scope.");
-      })().then(
-        () => callback({ cancel: false }),
-        () => callback({ cancel: true })
-      );
-    });
-    requestSession.setPermissionRequestHandler((_contents, _permission, callback) => {
-      callback(false);
-    });
+    let removeRequestPolicy: (() => void) | undefined;
     const preventDownload = (
       _event: Electron.Event,
       item: Electron.DownloadItem
     ): void => item.cancel();
-    requestSession.on("will-download", preventDownload);
-    browser.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
-    browser.webContents.on("will-navigate", (event, destination) => {
-      try {
-        const target = new URL(destination);
-        if (!["https:", "http:"].includes(target.protocol)) event.preventDefault();
-      } catch {
-        event.preventDefault();
-      }
-    });
-    const abort = (): void => {
+    const closeBrowser = (): void => {
+      removeRequestPolicy?.();
       if (!browser.isDestroyed()) browser.destroy();
     };
-    signal.addEventListener("abort", abort, { once: true });
     const waitForLoading = async (maximum = 30_000): Promise<void> => {
       const deadline = Date.now() + Math.max(1_000, Math.min(30_000, maximum));
       while (!browser.isDestroyed() && browser.webContents.isLoading()) {
@@ -2720,6 +2776,22 @@ export class ToolExecutor {
       }>;
     };
     try {
+      removeRequestPolicy = registerBrowserRequestPolicy(requestSession, browser.webContents.id, learningContext);
+      browser.webContents.on("destroyed", removeRequestPolicy);
+      requestSession.setPermissionRequestHandler((_contents, _permission, callback) => {
+        callback(false);
+      });
+      requestSession.on("will-download", preventDownload);
+      browser.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+      browser.webContents.on("will-navigate", (event, destination) => {
+        try {
+          const target = new URL(destination);
+          if (!["https:", "http:"].includes(target.protocol)) event.preventDefault();
+        } catch {
+          event.preventDefault();
+        }
+      });
+      signal.addEventListener("abort", closeBrowser, { once: true });
       assertToolActive(signal);
       await browser.loadURL(requested.href);
       assertToolActive(signal);
@@ -2881,10 +2953,9 @@ export class ToolExecutor {
           "Public-network validation applies to every request. Actions, navigation, and the persistent per-brain signed-in session remain permission-gated and audited."
       };
     } finally {
-      signal.removeEventListener("abort", abort);
-      requestSession.webRequest.onBeforeRequest(null);
+      signal.removeEventListener("abort", closeBrowser);
+      closeBrowser();
       requestSession.removeListener("will-download", preventDownload);
-      if (!browser.isDestroyed()) browser.destroy();
     }
   }
 

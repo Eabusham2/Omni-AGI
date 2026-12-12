@@ -33,7 +33,8 @@ import type { McpCredentialUpdate, McpOAuthStart, McpOAuthStatus } from "../shar
 import { requireStageableMcpPreset, reviewedMcpEndpoint } from "../shared/mcpPresets";
 import { McpPresetCatalog } from "./mcpPresetCatalog";
 import type { McpLibraryEntry, McpLibraryStageResult } from "../shared/mcpLibrary";
-import { mcpEnvironment, mcpEnvironmentKey } from "./mcpEnvironment";
+import { mcpEnvironment, mcpEnvironmentKey, mcpEnvironmentSecrets } from "./mcpEnvironment";
+import { mcpSecretVariants } from "./mcpDiagnostics";
 import type { ToolExecutionContext } from "./learningExecutionContext";
 import type { McpElicitationResult, McpRequestOrigin } from "../shared/mcpInteractions";
 import { McpHostRequestError, mcpElicitation } from "./mcpInteractionProtocol";
@@ -830,8 +831,8 @@ export class McpClientService {
     if (!runtime.initialized) throw new Error("MCP capabilities require the existing initialized session.");
     return negotiatedMcpCapabilities(runtime.capabilities);
   }
-  /** Private main redaction input only: reads snapshots, never OAuth refresh. */
-  async knownOperationalSecrets(origin: McpRequestOrigin): Promise<string[]> {
+  /** Private main filtering input only: reads snapshots, never OAuth refresh. */
+  async knownOperationalSecrets(origin: McpRequestOrigin, purpose: "diagnostic" | "payload" = "diagnostic"): Promise<string[]> {
     this.requireInteractionOrigin(origin);
     const runtime = this.runtimes.get(runtimeKey(origin.brainId, origin.serverId))!, definition = this.definition(origin.serverId), connectionId = runtime.hostConnectionId;
     const [bearer, encodedEnvironment, encodedOAuth] = await Promise.all([this.secrets.get(definition.credentialId),
@@ -839,7 +840,8 @@ export class McpClientService {
     this.requireInteractionOrigin(origin);
     if (this.runtimes.get(runtimeKey(origin.brainId, origin.serverId)) !== runtime || runtime.hostConnectionId !== connectionId) throw new Error("MCP diagnostics lost their exact source while reading secret snapshots.");
     const environment = mcpEnvironment(encodedEnvironment ? JSON.parse(encodedEnvironment) : undefined), oauth = encodedOAuth ? record(JSON.parse(encodedOAuth)) : {};
-    return [bearer, runtime.sessionId, runtime.sessionToken, ...Object.values(environment), oauth.accessToken, oauth.refreshToken, oauth.clientSecret]
+    const local = purpose === "diagnostic" ? Object.values(environment) : mcpEnvironmentSecrets(environment);
+    return [bearer, runtime.sessionId, runtime.sessionToken, ...local, oauth.accessToken, oauth.refreshToken, oauth.clientSecret]
       .filter((value): value is string => typeof value === "string" && value.length > 0);
   }
   currentAppOrigin(brainId: string, serverId: string): McpRequestOrigin {
@@ -2039,11 +2041,20 @@ export class McpClientService {
     const notification = message.id === undefined || message.id === null;
     if (notification && (runtime.controller.signal.aborted || !this.isEnabled(runtime) ||
       this.runtimes.get(runtimeKey(runtime.config.brainId, runtime.config.id)) !== runtime)) return;
+    const capabilities = negotiatedMcpCapabilities(runtime.capabilities ?? {});
+    if (notification && message.method === "notifications/message") {
+      // Only the bounded, redacting diagnostic sink gets logs. A private or
+      // malformed log must not discard a separate reply on this stream.
+      if (runtime.initialized && capabilities.logging && this.standardHost.log) {
+        await this.standardHost.log(this.interactionOrigin(runtime), message.params, runtime.controller.signal).catch(() => undefined);
+      }
+      return;
+    }
+    await this.noCredentialReflection(runtime, message.params);
     if (notification && message.method === "notifications/tools/list_changed") {
       runtime.toolsDirty = true;
       runtime.toolRevision = (runtime.toolRevision ?? 0) + 1;
     }
-    const capabilities = negotiatedMcpCapabilities(runtime.capabilities ?? {});
     if (notification && runtime.protocolVersion === "2025-11-25" && this.taskStore && message.method === "notifications/tasks/status") {
       try {
         const task = checkedMcpRemoteTask(message.params), lease = [...this.taskLeases.values()].find(item => item.runtime === runtime && item.record.remote?.taskId === task.taskId && item.scope);
@@ -2059,10 +2070,6 @@ export class McpClientService {
     if (notification && runtime.initialized && message.method === "notifications/tools/list_changed" && capabilities.tools?.listChanged) {
       this.capabilityEvent(runtime, "tools-list-changed");
       this.appHost?.serverNotification?.(this.interactionOrigin(runtime), "notifications/tools/list_changed");
-    }
-    if (notification && runtime.initialized && message.method === "notifications/message" && capabilities.logging && this.standardHost.log) {
-      // Diagnostic failure cannot replay an RPC, become model input or kill its reader.
-      await this.standardHost.log(this.interactionOrigin(runtime), message.params, runtime.controller.signal).catch(() => undefined);
     }
     if (notification && message.method === "notifications/cancelled") {
       const id = record(message.params).requestId;
@@ -2234,6 +2241,7 @@ export class McpClientService {
       try { await checkStudioReconnect?.(); await context?.beforeSend?.(); requestSignal.throwIfAborted(); this.requireEnabled(runtime); response = await stdio.request(method, params, requestSignal, requestId, deadline, !context?.task); }
       finally { finish(); deadline.close(); }
     }
+    await this.noCredentialReflection(runtime, response?.error ?? response?.result);
     if (response?.error) {
       if (!context?.task && response.error.code === -32042 && this.hostInteractions.elicit && runtime.initialized) {
         const elicitations = record(response.error.data).elicitations;
@@ -2668,9 +2676,36 @@ export class McpClientService {
     return { format: "omni-mcp-task", version: 1, wireVersion: MCP_TASK_WIRE_VERSION, record: structuredClone(lease.record), operationComplete: false,
       management: lease.controller.signal.aborted ? "dormant" : "current-session", untrustedTaskData: true };
   }
-  private async noTaskCredentialReflection(runtime: McpRuntime, value: unknown): Promise<void> {
-    const encoded = JSON.stringify(value), secrets = await this.knownOperationalSecrets(this.interactionOrigin(runtime));
-    if (secrets.some(secret => encoded.includes(secret) || encoded.includes(JSON.stringify(secret).slice(1, -1)))) throw new Error("The MCP task response reflected operational credentials; it was not retained or learned.");
+  /** Reject connector-controlled payloads before validation, observation or persistence. */
+  private async noCredentialReflection(runtime: McpRuntime, value: unknown): Promise<void> {
+    if (value === undefined) return;
+    const secrets = mcpSecretVariants(await this.knownOperationalSecrets(this.interactionOrigin(runtime), "payload"));
+    if (!secrets.length) return;
+    // Check decoded JSON keys and scalar values, never serialization syntax,
+    // array indices, or a substring spanning two unrelated fields.
+    const matches = (field: string, secret: string) => {
+      if (!field.includes(secret)) return false;
+      // A numeric session counter such as "1" must not match "11" in a
+      // protocol date. Still reject the ID in text such as "session=1".
+      if (secret !== runtime.sessionId || !/^\d{1,3}$/.test(secret)) return true;
+      for (const [digits] of field.matchAll(/\d+/g)) if (digits === secret) return true;
+      return false;
+    };
+    const check = (field: unknown) => {
+      if (typeof field === "string" ? secrets.some(secret => matches(field, secret)) : secrets.includes(String(field))) {
+        throw new Error("The MCP response reflected operational credentials; it was not returned, retained or learned.");
+      }
+    };
+    const pending: unknown[] = [value];
+    while (pending.length) {
+      const current = pending.pop();
+      if (!current || typeof current !== "object") { check(current); continue; }
+      if (Array.isArray(current)) {
+        for (const child of current) pending.push(child);
+      } else {
+        for (const [key, child] of Object.entries(current)) { check(key); pending.push(child); }
+      }
+    }
   }
   private async startTask(runtime: McpRuntime, tool: McpToolSummary, args: Record<string, unknown>, signal: AbortSignal,
     callerBrainId: string | undefined, context?: McpExecutionContext): Promise<McpTaskReceipt> {
@@ -2707,7 +2742,7 @@ export class McpClientService {
       lease.scope = { id: `task-scope:${operationId}`, method: "tools/call", signal: currentSignal, context: rpcContext };
       try {
         const result = await this.rpc(runtime, "tools/call", { name: tool.remoteName, arguments: argumentsValue, task: args.ttl === undefined ? {} : { ttl: args.ttl } }, currentSignal, rpcContext);
-        const task = checkedMcpCreateTaskResult(result); await this.noTaskCredentialReflection(runtime, result);
+        const task = checkedMcpCreateTaskResult(result);
         if ([...this.taskLeases.values()].some(other => other !== lease && other.runtime === runtime && other.record.remote?.taskId === task.taskId)) throw new Error("The MCP server reused another owned task id; no task authority was reassigned.");
         row = await store.update(brainId, row.taskRef, { creation: "accepted", remote: task, createResult: mcpTaskObject(result, "task creation ACK"),
           lastOperation: { id: operationId, method: "tools/call", state: "acknowledged", at: new Date().toISOString() } }); lease.record = row; accepted = true;
@@ -2717,7 +2752,6 @@ export class McpClientService {
       } catch (error) {
         rejectAcknowledgement(error);
         let message = error instanceof Error ? error.message : String(error);
-        if (error instanceof McpRpcFailure) try { await this.noTaskCredentialReflection(runtime, error.rpcError); } catch { message = "MCP task response carried private operational data and was withheld."; }
         const reason = `${message}${accepted ? " The actual accepted task is retained, but current management authority did not survive." : dispatched ? " The creation outcome may be unknown; the original tools/call was not resent." : " No task dispatch was confirmed."}`;
         row = await store.update(brainId, row.taskRef, { ...(!accepted ? { creation: error instanceof McpRpcFailure ? "rejected-before-task" as const : dispatched ? "creation-outcome-unknown" as const : "not-dispatched" as const } : {}), reason,
           lastOperation: { id: operationId, method: "tools/call", state: accepted || error instanceof McpRpcFailure ? "acknowledged" : dispatched ? "outcome-unknown" : "prepared", at: new Date().toISOString() } }); lease.record = row;
@@ -2750,7 +2784,6 @@ export class McpClientService {
         }
         await this.taskCurrent(lease, context, currentSignal);
         const result = await this.rpc(runtime, method, { taskId: lease.record.remote!.taskId }, currentSignal, rpcContext);
-        await this.noTaskCredentialReflection(runtime, result);
         if (method === "tasks/result") {
           const raw = checkedMcpTaskToolResult(result, lease.record.remote!.taskId), outcome = await store.putOutcome(brainId, lease.record.taskRef, "result", raw);
           lease.record = await store.update(brainId, lease.record.taskRef, { lastOperation: { id, method, state: "acknowledged", at: new Date().toISOString() } });
@@ -2764,7 +2797,6 @@ export class McpClientService {
         await this.taskCurrent(lease, context, currentSignal); return this.taskReceipt(lease);
       } catch (error) {
         if (method === "tasks/result" && error instanceof McpRpcFailure) {
-          await this.noTaskCredentialReflection(runtime, error.rpcError);
           // Invalid/expired task ids are management failures, not evidence the
           // original tool failed. Confirm a real failed task before committing
           // the underlying operation's RPC error as its final result.
@@ -2781,7 +2813,6 @@ export class McpClientService {
             await this.taskCurrent(lease, context, currentSignal); return outcome; }
         }
         let message = error instanceof Error ? error.message : String(error);
-        if (error instanceof McpRpcFailure) try { await this.noTaskCredentialReflection(runtime, error.rpcError); } catch { message = "MCP task response carried private operational data and was withheld."; }
         const reason = `${message} The remote task's previous state is retained; no request was automatically resent.`;
         lease.record = await store.update(brainId, lease.record.taskRef, { reason, lastOperation: { id, method, state: error instanceof McpRpcFailure ? "acknowledged" : dispatched ? "outcome-unknown" : "prepared", at: new Date().toISOString() } }); throw new McpTaskCustodyError(reason, this.taskReceipt(lease));
       } finally { lease.scope = undefined; }
@@ -2873,7 +2904,7 @@ export class McpClientService {
       if (operation === "tasks/list") await context!.requireCurrentPermission!();
       result = validateMcpOperationResult(operation, await this.rpc(runtime, operation, args, signal,
         operation === "tasks/list" ? { ...context!, beforeSend: context!.requireCurrentPermission } : context));
-      if (operation === "tasks/list") { await context!.requireCurrentPermission!(); await this.noTaskCredentialReflection(runtime, result); }
+      if (operation === "tasks/list") await context!.requireCurrentPermission!();
     }
     finally { if (subscribing && runtime.subscribing?.get(args.uri as string) === subscribing) runtime.subscribing.delete(args.uri as string); }
     signal.throwIfAborted(); this.requireEnabled(runtime);
