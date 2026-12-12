@@ -3787,6 +3787,35 @@ describe("BrainRepository lifecycle", () => {
     );
   });
 
+  it("preflights the actual .omni owner and receipts before extracting payloads from disk or memory", async () => {
+    const brain = await repository.create({ ...DEFAULT_CONFIG, name: "Metadata preflight" });
+    await materializeNativeEngineFixture(repository, brain);
+    const path = join(temporaryRoot, "preflight.omni");
+    await repository.exportBundle(brain.id, path);
+    const valid = await readFile(path), entries = unzipSync(valid);
+    let extracted = 0;
+    const hooks: BrainStorageOperationHooks = {
+      signal: new AbortController().signal,
+      checkDisk: async () => safeDiskTelemetry(),
+      checkpoint: async update => {
+        if (update?.phase === "extracting") extracted = Math.max(extracted, update.logicalBytesCompleted ?? 0);
+      }
+    };
+    const engine = JSON.parse(strFromU8(entries["state/engine.json"]!));
+    entries["state/engine.json"] = Buffer.from(JSON.stringify({ ...engine, brain_id: "other-owner" }));
+    refreshArchiveIntegrity(entries);
+    await expect(repository.importBundleBuffer(Buffer.from(zipSync(entries)), "owner.omni", {}, hooks))
+      .rejects.toThrow(/identity|owner/i);
+    expect(extracted).toBe(0);
+    const wrongSize = unzipSync(valid);
+    wrongSize["tensors/core.safetensors"] = Buffer.from("wrong extent");
+    await writeFile(path, zipSync(wrongSize));
+    await expect(repository.importBundle(path, {}, hooks)).rejects.toThrow(/checksum.*core\.safetensors/i);
+    expect(extracted).toBe(0);
+    await expect(repository.importBundleBuffer(valid, "valid.omni", {}, hooks)).resolves.toMatchObject({ name: brain.name });
+    expect(extracted).toBeGreaterThan(0);
+  });
+
   it("rejects an otherwise checksummed bundle for another architecture schema", async () => {
     const brain = await repository.create({
       ...DEFAULT_CONFIG,

@@ -20,7 +20,7 @@ import { verifyConnectedNativeOrigin } from "./fullMergeHost";
 import { brainArchitectureChoice, MINI_RUNTIME_UNAVAILABLE, requireNoMiniRuntimeEvidence } from "../shared/brainArchitecture";
 import { miniBpwForArchitecture } from "../shared/miniBpw";
 import { nativeExecutionFiles, safeNativeExecutionPath, snapshotNativeExecution, hasPassiveNativeExecutionHistory, type NativeExecutionArchive } from "./executionCheckpointPortability";
-import { omitNativeJsonObjectMember } from "./nativeJsonValues";
+import { omitNativeJsonObjectMember, rewriteNativeJsonValues } from "./nativeJsonValues";
 import { connectedExecutionEntries, connectedMetadataWithoutAgentTurn, requireInheritedAgentSpawnFrontier,
   rewriteConnectedAgentChildQueue } from "./connectedExecutionPortability";
 import { collectUltraStateFiles, copyUltraStateFile, isUltraSavedState, requireUnsanitizedInheritedImaginationArchive, safeUltraStatePath, stageUltraStateFiles, ultraStateFileNames } from "./ultraStatePortability";
@@ -82,7 +82,7 @@ import { validateMiniNativeArchitectureDescriptor } from "./miniNativeArchitectu
 import { assertSavedMiniConnectedRuntimePlanCurrent, miniConnectedImmediateMergeParents, readSavedMiniConnectedBirthCheckpoint, readSavedMiniConnectedExecutionManifest, readSavedMiniConnectedLearnedSelection, readSavedMiniConnectedRootStamp, readSavedMiniConnectedSource, stageSavedMiniConnectedBirthCheckpoint, stageHistoryFreeMiniConnectedExport,
   stageSavedMiniConnectedAgentForkCheckpoint, stageSavedMiniConnectedCheckpoint, stageSavedMiniConnectedPausedRecovery, stageSavedMiniConnectedLearnedReturn, verifySavedMiniConnectedReboundPair, type MiniConnectedNativeArchitectureDescriptor,
   type MiniConnectedPausedSelection, type SavedMiniConnectedLearnedSelection, type SavedMiniConnectedReboundPair, type SavedMiniConnectedRuntimePlan, type SavedMiniConnectedSource } from "./miniConnectedRuntimePlan";
-import { validateMiniConnectedOmniArchive, writeMiniConnectedOmniArchive } from "./miniConnectedOmniArchive";
+import { inspectMiniConnectedOmniMetadata, validateMiniConnectedOmniArchive, writeMiniConnectedOmniArchive } from "./miniConnectedOmniArchive";
 import { classifyLocalMiniConnectedPause, requirePortableMiniConnectedPause, requireQuiescentMiniConnectedHistory } from "./miniConnectedHistoricalExecution";
 import { captureMiniConnectedBirthHost, MINI_CONNECTED_BIRTH_HOST_DIRECTORY, readMiniConnectedBirthHost } from "./miniConnectedBirthHost";
 import { stageMiniConnectedHostRekey, type MiniConnectedHostLedgerPaths } from "./miniConnectedHostRekey";
@@ -999,6 +999,27 @@ function parseChecksumFile(value: string): Map<string, string> {
     checksums.set(match[2], match[1].toLocaleLowerCase());
   }
   return checksums;
+}
+
+function archiveRecord(raw: Buffer, path: string): Record<string, unknown> {
+  try {
+    const text = new TextDecoder("utf-8", { fatal: true }).decode(raw);
+    rewriteNativeJsonValues(text, new Map()); // Reject duplicate identity and receipt keys.
+    const value: unknown = JSON.parse(text);
+    if (isRecord(value)) return value;
+  } catch { /* Report the member, never its private contents. */ }
+  throw new Error(`${path} is missing or invalid.`);
+}
+
+function archiveHeader(raw: Buffer, initializing?: boolean) {
+  const manifestValue = archiveRecord(raw, "manifest.json");
+  const bundleVersion = assertOmniBundleFeatures(manifestValue);
+  if (manifestValue.releaseFormat !== STABLE_RELEASE_FORMAT)
+    throw new Error("Unsupported or beta .omni neural release; supported stable native state is required.");
+  const connectedMini = (manifestValue.requiredFeatures as string[] | undefined)?.includes(NATIVE_CONNECTED_MINI_GRAPH_REQUIRED_FEATURE);
+  if (connectedMini && initializing)
+    throw new Error("An archived connected Mini is already learned and cannot be adopted as fresh training material.");
+  return { manifestValue, bundleVersion, connectedMini };
 }
 
 /** A consistent private snapshot includes committed WAL rows, never sidecars. */
@@ -3164,7 +3185,7 @@ function assertOriginChecksum(value: unknown, label: string): string {
   return expected;
 }
 
-function assertUiNeuralOriginIdentity(originBrain: BrainDocument, originEngine: unknown): void {
+function assertUiNeuralOriginIdentity(originBrain: Pick<BrainDocument, "id" | "name">, originEngine: unknown): void {
   if (
     !isRecord(originEngine) ||
     originEngine.format !== "omni-cortex-engine" ||
@@ -11487,6 +11508,7 @@ export class BrainRepository {
       Object.values(entries).sort((left, right) => left.name.localeCompare(right.name)),
       {
         signal: operation?.signal,
+        admitMetadata: this.teacherMetadataAdmission(operation?.signal),
         checkDisk: operation
           ? (path, bytes) => operation.checkDisk(path, bytes)
           : undefined,
@@ -11538,6 +11560,8 @@ export class BrainRepository {
       join(this.root, ".imports"),
       {
         signal: operation?.signal,
+        admitMetadata: this.teacherMetadataAdmission(operation?.signal),
+        inspectBrain: (inventory, read) => this.inspectBrainMetadata(inventory, read, options.initializing),
         checkDisk: operation
           ? (directory, bytes) => operation.checkDisk(directory, bytes)
           : undefined,
@@ -11583,6 +11607,8 @@ export class BrainRepository {
         join(this.root, ".imports"),
         {
           signal: operation?.signal,
+          admitMetadata: this.teacherMetadataAdmission(operation?.signal),
+          inspectBrain: (inventory, read) => this.inspectBrainMetadata(inventory, read, options.initializing),
           checkDisk: operation
             ? (directory, bytes) => operation.checkDisk(directory, bytes)
             : undefined,
@@ -11787,33 +11813,76 @@ export class BrainRepository {
     }, operation?.signal);
   }
 
-  private async importExtractedBundle(
-    archive: ExtractedZipArchive,
-    sourceLabel: string,
-    options: { initializing?: boolean },
-    operation?: BrainStorageOperationHooks
-  ): Promise<BrainDocument> {
-    await operation?.checkpoint({
-      phase: "validating",
-      label: "Validating archive checksums and neural generations"
-    });
-    const names = new Set(archive.entries.keys());
-    const entryPath = (name: string): string => {
-      const entry = archive.entries.get(name);
-      if (!entry) throw new Error(`The .omni bundle is missing ${name}.`);
-      return entry.path;
+  /** Read only the identity documents and file tables, never the model or
+   * history. Bind every subsequent streamed member to this inspected view. */
+  private async inspectBrainMetadata(inventory: ReadonlyMap<string, number>, read: (name: string) => Promise<Buffer>,
+    initializing?: boolean): Promise<ReadonlyMap<string, string>> {
+    if (!inventory.has("manifest.json")) throw new Error("manifest.json is missing or invalid.");
+    const raw = await read("manifest.json");
+    const { manifestValue, bundleVersion, connectedMini } = archiveHeader(raw, initializing);
+    if (connectedMini) return inspectMiniConnectedOmniMetadata(raw, inventory, read);
+    const names = new Set(inventory.keys());
+    const { nativeUltra, nativeBasic, nativeMini, packedDeclaration } =
+      this.validateArchiveDeclarations(manifestValue, bundleVersion, names);
+    const table = await read("checksums.sha256");
+    const checksums = parseChecksumFile(new TextDecoder("utf-8", { fatal: true }).decode(table));
+    this.validateArchiveReceipts(manifestValue, names, checksums, name => inventory.get(name));
+    if (sha256(raw) !== checksums.get("manifest.json")) throw new Error("Checksum validation failed for manifest.json.");
+    checksums.set("checksums.sha256", sha256(table));
+
+    const metadata = async (path: string) => {
+      const bytes = await read(path);
+      if (sha256(bytes) !== checksums.get(path)) throw new Error(`Checksum validation failed for ${path}.`);
+      return archiveRecord(bytes, path);
     };
-    let manifestValue: unknown;
-    try { manifestValue = JSON.parse(await readFile(entryPath("manifest.json"), "utf8")); }
-    catch { throw new Error("manifest.json is missing or invalid."); }
-    const bundleVersion = assertOmniBundleFeatures(manifestValue);
-    if (!isRecord(manifestValue) || manifestValue.releaseFormat !== STABLE_RELEASE_FORMAT) {
-      throw new Error("Unsupported or beta .omni neural release; supported stable native state is required.");
+    const identity = manifestValue.brain;
+    if (!isRecord(identity) || typeof identity.id !== "string" || !SAFE_ID.test(identity.id) ||
+        typeof identity.name !== "string" || !identity.name.trim())
+      throw new Error("The .omni manifest has an invalid brain identity.");
+    let originChecksum: unknown;
+    for (const scope of ["current", "origin"] as const) {
+      const prefix = scope === "current" ? "state" : "origin/state";
+      const brain = await metadata(`${prefix}/brain.json`);
+      if (brain.schemaVersion !== BRAIN_SCHEMA_VERSION || brain.releaseFormat !== STABLE_RELEASE_FORMAT ||
+          typeof brain.id !== "string" || !SAFE_ID.test(brain.id) || typeof brain.name !== "string" || !brain.name.trim() ||
+          !isRecord(brain.config)) throw new Error(`Invalid ${scope} brain identity or incompatible architecture schema.`);
+      if (scope === "current") {
+        if (brain.id !== identity.id || brain.name !== identity.name ||
+            identity.lineage !== undefined && !isDeepStrictEqual(brain.lineage, identity.lineage))
+          throw new Error("The current brain identity does not match the .omni manifest.");
+        originChecksum = brain.originChecksum;
+      } else if (originChecksum !== assertOriginChecksum(brain, "The bundled origin")) {
+        throw new Error("The bundled brain does not reference its immutable origin checksum.");
+      }
+      const engine = await metadata(`${prefix}/engine.json`);
+      // A fork keeps its ancestor's immutable identity, not the live owner's.
+      if (engine.brain_id !== brain.id) throw new Error(`The ${scope} engine identity differs from its brain document.`);
+      if (engine.schema_version !== 1 || engine.format !== "omni-cortex-engine" || engine.release_format !== STABLE_RELEASE_FORMAT)
+        throw new Error("Materialized engine state is invalid or belongs to the beta format.");
+      if (scope === "origin") assertUiNeuralOriginIdentity({ id: brain.id, name: brain.name }, engine);
+      if (nativeMini !== isMiniArchiveState(engine))
+        throw new Error("The archive's current/origin Mini state differs from its explicit native MSS feature.");
+      if (nativeUltra !== isUltraSavedState(engine))
+        throw new Error("The archive's current/origin format differs from its explicit native feature declaration.");
+      if (nativeBasic !== isBasicSavedState(engine))
+        throw new Error("The archive's current/origin Basic state differs from its explicit native MSS feature.");
+      if (nativeMini) assertGroundUpOmniEngineState(engine, `${scope} .omni state`);
+      else assertNativeOmniEngineState(engine, `${scope} .omni state`);
+      if (packedDeclaration) {
+        const path = `packed/${scope}/manifest.json`;
+        const expected = scope === "current" ? packedDeclaration.currentManifestSha256 : packedDeclaration.originManifestSha256;
+        if (!names.has(path) || !names.has(`packed/${scope}/manifest.sha256`) ||
+            (packedDeclaration.references?.[scope]["manifest.json"] ?? checksums.get(path)) !== expected)
+          throw new Error("Packed ternary bundle metadata does not match its manifest.");
+      }
     }
-    if ((manifestValue.requiredFeatures as string[] | undefined)?.includes(NATIVE_CONNECTED_MINI_GRAPH_REQUIRED_FEATURE)) {
-      if (options.initializing) throw new Error("An archived connected Mini is already learned and cannot be adopted as fresh training material.");
-      return this.importConnectedMiniBundle(archive, operation, manifestValue.mode === "referenced-local");
-    }
+    return checksums;
+  }
+
+  /** Validate declarations both against the ZIP directory before extraction
+   * and against the private files before importing. Neither pass resolves
+   * local references or invokes a plugin, worker or installation hook. */
+  private validateArchiveDeclarations(manifestValue: Record<string, unknown>, bundleVersion: 1 | 2, names: ReadonlySet<string>) {
     const nativeUltra = (manifestValue.requiredFeatures as string[] | undefined)?.includes(ULTRA_COMPLETE_PARENT_REQUIRED_FEATURE) === true;
     const nativeBasic = (manifestValue.requiredFeatures as string[] | undefined)?.includes(BASIC_NATIVE_MSS_REQUIRED_FEATURE) === true;
     const nativeMini = (manifestValue.requiredFeatures as string[] | undefined)?.includes(MINI_NATIVE_MSS_REQUIRED_FEATURE) === true;
@@ -11844,30 +11913,10 @@ export class BrainRepository {
         throw new Error(`The .omni bundle is missing ${required}.`);
       }
     }
-    const checksums = parseChecksumFile(await readFile(entryPath("checksums.sha256"), "utf8"));
-    for (const [path, expected] of checksums) {
-      operation?.signal.throwIfAborted();
-      const entry = archive.entries.get(path);
-      if (!entry) throw new Error(`Checksum references missing file ${path}.`);
-      if ((await streamFileSha256(entry.path)) !== expected) {
-        throw new Error(`Checksum validation failed for ${path}.`);
-      }
-    }
-    for (const path of names) {
-      operation?.signal.throwIfAborted();
-      assertAllowedBundlePath(path);
-      if (path !== "checksums.sha256" && !checksums.has(path)) {
-        throw new Error(`The .omni bundle has no checksum for ${path}.`);
-      }
-    }
-    const importedTaskClosures = await validateMcpTaskArchive(archive, bundleVersion,
-      (manifestValue.requiredFeatures ?? []) as string[], this.mcpTaskOptions(operation));
-    const typedTeacherPresent = await this.validateTeacherArchiveSources([...archive.entries].map(([name, entry]): [string, StreamingZipSource] => [name, { name, sourcePath: entry.path }]), archive.root, operation);
-    if (typedTeacherPresent && (bundleVersion !== 2 || !(manifestValue.requiredFeatures as string[] | undefined)?.includes(API_TEACHER_MEDIA_REQUIRED_FEATURE)))
-      throw new Error("Typed API teacher media custody requires its format2 feature declaration before identity adoption.");
     if (
       manifestValue.architecture !== "OmniCortex" ||
       manifestValue.architectureSchemaVersion !== BRAIN_SCHEMA_VERSION ||
+      typeof manifestValue.mode !== "string" ||
       manifestValue.quantization !== (nativeUltra ? "native-ultra26" : nativeBasic ? "native-basic-radix3-g128-f16" : nativeMini ? MINI_OMNI_QUANTIZATION : "ternary-effective") ||
       !["current-portable", "origin-portable", "private-archive", "referenced-local"].includes(
         String(manifestValue.mode)
@@ -11892,6 +11941,18 @@ export class BrainRepository {
       throw new Error("The .omni bundle contains undeclared plugin portability data.");
     }
     const declaredEngineMaterialized = manifestValue.engineMaterialized === true;
+    if (bundleVersion === 2 && !declaredEngineMaterialized)
+      throw new Error("A format2 .omni archive requires materialized current and origin engine state.");
+    if (hasMcpTaskArchivePayload(names) && !(manifestValue.requiredFeatures as string[] | undefined)?.includes(MCP_TASK_CUSTODY_REQUIRED_FEATURE))
+      throw new Error("MCP task custody requires its declared format2 feature; no receipts were discarded or adopted.");
+    for (const scope of ["current", "origin"]) {
+      if (bundleVersion === 2 && ![...names].some(name => name.startsWith(`catalog/${scope}/whole-brain-catalog/`)))
+        throw new Error(`The format2 .omni bundle is missing its ${scope} whole-brain catalog closure.`);
+      if ((nativeBasic || nativeMini) && !names.has(`mutable/${scope}/manifest.json`))
+        throw new Error("Native MSS import cannot install an absent current/origin closure.");
+      if (nativeUltra && ![...names].some(name => name.startsWith(`native/${scope}/`)))
+        throw new Error("Native Ultra archive inventory is incomplete.");
+    }
     if (nativeMss && (!declaredEngineMaterialized || manifestValue.packedTernary !== undefined || manifestValue.references !== undefined ||
         [...names].some(name => name.startsWith("tensors/") || name.startsWith("origin/tensors/") || name.startsWith("packed/")))) {
       throw new Error("Native MSS/Store archives must contain their actual selected Stores, never legacy tensor/packed placeholders.");
@@ -12012,9 +12073,27 @@ export class BrainRepository {
     ) {
       throw new Error("The .omni bundle does not contain a valid license ledger.");
     }
+    if (savedInstance && !names.has("conversation/ledger.sqlite3"))
+      throw new Error("The saved-instance bundle is missing its host conversation ledger.");
+    return { nativeUltra, nativeBasic, nativeMini, nativeMss, savedInstance, packedDeclaration, pluginDeclaration, pluginNames };
+  }
+
+  private validateArchiveReceipts(manifestValue: Record<string, unknown>, names: ReadonlySet<string>,
+    checksums: ReadonlyMap<string, string>, sizeOf: (name: string) => number | undefined, signal?: AbortSignal): void {
+    for (const path of checksums.keys()) {
+      if (path === "checksums.sha256") throw new Error("The checksum file may not reference itself.");
+      if (!names.has(path)) throw new Error(`Checksum references missing file ${path}.`);
+    }
+    for (const path of names) {
+      signal?.throwIfAborted();
+      assertAllowedBundlePath(path);
+      if (path !== "checksums.sha256" && !checksums.has(path)) {
+        throw new Error(`The .omni bundle has no checksum for ${path}.`);
+      }
+    }
     const manifestFiles = isRecord(manifestValue.files) ? manifestValue.files : {};
     for (const [path, descriptor] of Object.entries(manifestFiles)) {
-      operation?.signal.throwIfAborted();
+      signal?.throwIfAborted();
       if (
         !isRecord(descriptor) ||
         typeof descriptor.sha256 !== "string" ||
@@ -12026,22 +12105,60 @@ export class BrainRepository {
         throw new Error(`Manifest descriptor for ${path} is invalid.`);
       }
       assertAllowedBundlePath(path);
-      const entry = archive.entries.get(path);
       if (
-        !entry ||
-        entry.uncompressedBytes !== descriptor.bytes ||
+        path === "manifest.json" || path === "checksums.sha256" ||
+        sizeOf(path) !== descriptor.bytes ||
         checksums.get(path) !== descriptor.sha256
       ) {
         throw new Error(`Manifest checksum validation failed for ${path}.`);
       }
     }
     for (const path of names) {
-      operation?.signal.throwIfAborted();
+      signal?.throwIfAborted();
       if (path === "manifest.json" || path === "checksums.sha256") continue;
       if (!Object.hasOwn(manifestFiles, path)) {
         throw new Error(`Manifest is missing a descriptor for ${path}.`);
       }
     }
+  }
+
+  private async importExtractedBundle(
+    archive: ExtractedZipArchive,
+    sourceLabel: string,
+    options: { initializing?: boolean },
+    operation?: BrainStorageOperationHooks
+  ): Promise<BrainDocument> {
+    await operation?.checkpoint({
+      phase: "validating",
+      label: "Validating archive checksums and neural generations"
+    });
+    const names = new Set(archive.entries.keys());
+    const entryPath = (name: string): string => {
+      const entry = archive.entries.get(name);
+      if (!entry) throw new Error(`The .omni bundle is missing ${name}.`);
+      return entry.path;
+    };
+    const { manifestValue, bundleVersion, connectedMini } = archiveHeader(await readFile(entryPath("manifest.json")), options.initializing);
+    if (connectedMini) {
+      return this.importConnectedMiniBundle(archive, operation, manifestValue.mode === "referenced-local");
+    }
+    const { nativeUltra, nativeBasic, nativeMini, nativeMss, savedInstance, packedDeclaration, pluginDeclaration, pluginNames } =
+      this.validateArchiveDeclarations(manifestValue, bundleVersion, names);
+    const checksums = parseChecksumFile(await readFile(entryPath("checksums.sha256"), "utf8"));
+    this.validateArchiveReceipts(manifestValue, names, checksums, path => archive.entries.get(path)?.uncompressedBytes, operation?.signal);
+    for (const [path, expected] of checksums) {
+      operation?.signal.throwIfAborted();
+      const entry = archive.entries.get(path);
+      if (!entry) throw new Error(`Checksum references missing file ${path}.`);
+      if ((await streamFileSha256(entry.path)) !== expected) {
+        throw new Error(`Checksum validation failed for ${path}.`);
+      }
+    }
+    const importedTaskClosures = await validateMcpTaskArchive(archive, bundleVersion,
+      (manifestValue.requiredFeatures ?? []) as string[], this.mcpTaskOptions(operation));
+    const typedTeacherPresent = await this.validateTeacherArchiveSources([...archive.entries].map(([name, entry]): [string, StreamingZipSource] => [name, { name, sourcePath: entry.path }]), archive.root, operation);
+    if (typedTeacherPresent && (bundleVersion !== 2 || !(manifestValue.requiredFeatures as string[] | undefined)?.includes(API_TEACHER_MEDIA_REQUIRED_FEATURE)))
+      throw new Error("Typed API teacher media custody requires its format2 feature declaration before identity adoption.");
     const packedOverrides = {
       current: new Map<string, string>(),
       origin: new Map<string, string>()
@@ -12315,9 +12432,6 @@ export class BrainRepository {
         )
       : [...imported.trainingSources];
     const hasConversationLedger = names.has("conversation/ledger.sqlite3");
-    if (savedInstance && !hasConversationLedger) {
-      throw new Error("The saved-instance bundle is missing its host conversation ledger.");
-    }
     if (hasConversationLedger) {
       const conversation = await ConversationLedger.open(archive.root, imported.id);
       try {

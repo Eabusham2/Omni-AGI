@@ -552,6 +552,24 @@ async function checkArchivedMiniNap(files: ArchiveFiles, entries: Map<string, Wi
   return true;
 }
 
+function checkedRoot(manifest: MiniConnectedOmniManifest, scope: Scope, selected: { raw: Buffer; text: string }): Row {
+  const digest = scope === "current" ? manifest.connectedMini.currentRootSha256 : manifest.connectedMini.originRootSha256;
+  if (sha(selected.raw) !== digest) throw new Error(`Connected Mini .omni ${scope} Root checksum differs from its commitment.`);
+  const root = json(selected.text);
+  if (root.format !== ROOT || root.formatVersion !== 1 || root.brain_id !== manifest.brain.id ||
+      root.architectureSha256 !== manifest.connectedMini.architectureSha256) {
+    throw new Error(`Connected Mini .omni ${scope} Root has another original identity or architecture.`);
+  }
+  return root;
+}
+
+function checkOuter(manifest: MiniConnectedOmniManifest, scope: Scope, doc: Row): void {
+  if (doc.id !== manifest.brain.id || doc.releaseFormat !== STABLE || doc.schemaVersion !== BRAIN_SCHEMA_VERSION ||
+      scope === "current" && (doc.name !== manifest.brain.name || JSON.stringify(lineage(doc.lineage)) !== JSON.stringify(manifest.brain.lineage))) {
+    throw new Error(`Connected Mini .omni ${scope} outer document has another original identity.`);
+  }
+}
+
 async function checkHeaders(files: ArchiveFiles, entries: Map<string, Witness>, manifest: MiniConnectedOmniManifest) {
   const selectedReferences = new Set<string>();
   let hasRegisteredNapEvidence = false, hasPausedRecoveryPoints = false;
@@ -570,24 +588,14 @@ async function checkHeaders(files: ArchiveFiles, entries: Map<string, Witness>, 
   }
   for (const scope of SCOPES) {
     const selected = await files.text(entries.get(rootName(scope, manifest.brain.id))!);
-    const digest = scope === "current" ? manifest.connectedMini.currentRootSha256 : manifest.connectedMini.originRootSha256;
-    if (sha(selected.raw) !== digest) throw new Error(`Connected Mini .omni ${scope} Root checksum differs from its commitment.`);
-    const root = json(selected.text);
-    if (root.format !== ROOT || root.formatVersion !== 1 || root.brain_id !== manifest.brain.id ||
-        root.architectureSha256 !== manifest.connectedMini.architectureSha256) {
-      throw new Error(`Connected Mini .omni ${scope} Root has another original identity or architecture.`);
-    }
+    const root = checkedRoot(manifest, scope, selected);
     const engine = engineName(scope, manifest.brain.id);
     await checkArchivedMiniPause(files, entries, manifest, engine, root, selected.text, executionByEngine.get(engine),
       scope === "current" && (manifest.mode === "private-archive" || manifest.mode === "current-portable"));
     if (await checkArchivedMiniNap(files, entries, manifest, engine, root, evidenceByEngine.get(engine),
       scope === "current" && manifest.mode !== "origin-portable")) hasRegisteredNapEvidence = true;
     if (manifest.mode === "referenced-local") collectNativeReferences(root, `${engine}/`, manifest, selectedReferences);
-    const doc = json((await files.text(entries.get(outerPath(scope))!)).text);
-    if (doc.id !== manifest.brain.id || doc.releaseFormat !== STABLE || doc.schemaVersion !== BRAIN_SCHEMA_VERSION ||
-        scope === "current" && (doc.name !== manifest.brain.name || JSON.stringify(lineage(doc.lineage)) !== JSON.stringify(manifest.brain.lineage))) {
-      throw new Error(`Connected Mini .omni ${scope} outer document has another original identity.`);
-    }
+    checkOuter(manifest, scope, json((await files.text(entries.get(outerPath(scope))!)).text));
   }
   for (const [index, point] of (manifest.recoveryPoints ?? []).entries()) {
     const names = pointPaths(point), selected = await files.text(entries.get(names.root)!), root = json(selected.text);
@@ -722,6 +730,7 @@ export async function writeMiniConnectedOmniArchive(destination: string, source:
   sources.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
   await files.current();
   await writeStreamingZip(resolvedDestination, sources, { signal: options.signal, checkDisk: options.checkDisk,
+    admitMetadata: (bytes, purpose) => admitWholeBrainCatalogMemory(options, bytes, purpose),
     checkpoint: async progress => {
       await options.checkpoint?.(progress);
       if (progress.filesCompleted === sources.length) return files.current();
@@ -775,6 +784,44 @@ async function materializeReferences(root: string, files: ArchiveFiles, entries:
     return Promise.resolve();
   }, "", true);
   if (count !== entries.size) throw new Error("Connected Mini reconstituted namespace is incomplete.");
+}
+
+/** The signed-off logical table includes local tensors absent from the physical
+ * ZIP. Only a tensor selected by these exact embedded Roots may be absent.
+ * Do not consult the local blob store or acquire any authority here. */
+export async function inspectMiniConnectedOmniMetadata(header: Buffer, inventory: ReadonlyMap<string, number>,
+  read: (name: string) => Promise<Buffer>): Promise<ReadonlyMap<string, string>> {
+  const decode = (bytes: Buffer) => new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  const manifest = manifestValue(decode(header)), references = new Set(Object.keys(manifest.references ?? {}));
+  const sums = new Map([[MANIFEST, sha(header)]]);
+  for (const [name, receipt] of Object.entries(manifest.files)) {
+    if (references.has(name)) continue;
+    if (inventory.get(name) !== receipt.bytes || name === CARD && !receipt.bytes)
+      throw new Error(`Connected Mini .omni file checksum or extent differs for ${name}.`);
+    checkedLearningBlob(name, receipt);
+    sums.set(name, receipt.sha256);
+  }
+  if (sums.size + 1 !== inventory.size || !inventory.has(CHECKSUMS))
+    throw new Error("Connected Mini .omni manifest differs from its exact extracted file inventory.");
+  const checksums = await read(CHECKSUMS);
+  if (!checksums.equals(checksumBytes({ ...manifest.files, [MANIFEST]: { bytes: header.length, sha256: sums.get(MANIFEST)! } })))
+    throw new Error("Connected Mini .omni checksums differ from their exact manifest receipts.");
+  sums.set(CHECKSUMS, sha(checksums));
+  const metadata = async (name: string) => {
+    if (!sums.has(name)) throw new Error(`Connected Mini .omni is missing ${name}.`);
+    const raw = await read(name);
+    if (sha(raw) !== sums.get(name)) throw new Error(`Connected Mini .omni file checksum differs for ${name}.`);
+    return { raw, text: decode(raw) };
+  };
+  const selected = new Set<string>();
+  for (const scope of SCOPES) {
+    checkOuter(manifest, scope, json((await metadata(outerPath(scope))).text));
+    const root = checkedRoot(manifest, scope, await metadata(rootName(scope, manifest.brain.id)));
+    if (references.size) collectNativeReferences(root, `${engineName(scope, manifest.brain.id)}/`, manifest, selected);
+  }
+  for (const name of references) if (!selected.has(name))
+    throw new Error("Connected Mini local reference is outside its verified native tensor inventory.");
+  return sums;
 }
 
 /** Return an exact bounded byte envelope, not a validated engine or install capability. */
