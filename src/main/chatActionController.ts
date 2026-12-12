@@ -1662,10 +1662,19 @@ export class ChatActionController extends EventEmitter {
   }
 
   /** Trusted Main dispatch only. The IDE never owns the caller abort signal. */
-  sendIdeTurn(brainId: string, input: string, turnId: string, replacesTurnId?: string): Promise<ChatResult> {
-    const metadata: ChatTurnMetadata | undefined = replacesTurnId
-      ? { kind: "steer", source: "human", replacesTurnId, createdAt: new Date().toISOString() } : undefined;
-    return this.send(brainId, input, undefined, turnId, metadata, undefined, undefined, undefined, undefined, undefined, "ide");
+  async sendIdeTurn(brainId: string, input: string, turnId: string, replacesTurnId?: string): Promise<ChatResult> {
+    if (!replacesTurnId) return this.send(brainId, input, undefined, turnId, undefined, undefined, undefined, undefined, undefined, undefined, "ide");
+    const previous = this.activeTurns.get(chatTurnKey(brainId, replacesTurnId));
+    if (!previous?.neuralCallStarted || previous.neuralEnded || previous.outputClosed || previous.steerSuccessor ||
+        previous.controller.signal.aborted || this.mobileSteerReservations.has(previous))
+      throw new Error("The original reply is no longer available to steer.");
+    this.mobileSteerReservations.add(previous);
+    try {
+      const metadata: ChatTurnMetadata = { kind: "steer", source: "human", replacesTurnId, createdAt: new Date().toISOString() };
+      return await this.send(brainId, input, undefined, turnId, metadata, undefined, undefined, undefined, undefined, undefined, "ide");
+    } finally {
+      this.mobileSteerReservations.delete(previous);
+    }
   }
 
   async send(
@@ -1703,9 +1712,9 @@ export class ChatActionController extends EventEmitter {
       : undefined;
     const warmHandoffPredecessor =
       steerPredecessor?.brainId === brainId ? steerPredecessor : undefined;
-    const strictMobileSteer = admitMobileAttachment !== undefined && turnMetadata?.kind === "steer";
-    if (strictMobileSteer && !warmHandoffPredecessor)
-      throw new Error("The phone's original reply is no longer available to steer.");
+    const strictRemoteSteer = (admitMobileAttachment !== undefined || hostInitiated === "ide") && turnMetadata?.kind === "steer";
+    if (strictRemoteSteer && !warmHandoffPredecessor)
+      throw new Error("The original reply is no longer available to steer.");
     this.service.requireInstanceLoaded?.(brainId, continuation?.frontier.turnId ?? warmHandoffPredecessor?.turnId);
     const submittedInput = input;
     let directionTracker: SteerDirectionTracker | undefined;
@@ -2227,8 +2236,8 @@ export class ChatActionController extends EventEmitter {
       }
       controller.signal.throwIfAborted();
       if (warmHandoffPredecessor) {
-        if (!strictMobileSteer && this.mobileSteerReservations.has(warmHandoffPredecessor))
-          throw new Error("This reply is already handing off its selected phone direction.");
+        if (!strictRemoteSteer && this.mobileSteerReservations.has(warmHandoffPredecessor))
+          throw new Error("This reply is already handing off its selected remote direction.");
         // Steer interrupts only the old generation at its next native safe
         // boundary. Its committed partial reply and independent actions remain.
         const queue: ChatQueueState = {
@@ -2250,7 +2259,7 @@ export class ChatActionController extends EventEmitter {
           queue,
           turnMetadata
         });
-        if (strictMobileSteer) {
+        if (strictRemoteSteer) {
           if (this.activeTurns.get(chatTurnKey(brainId, warmHandoffPredecessor.turnId)) !== warmHandoffPredecessor ||
               !warmHandoffPredecessor.neuralCallStarted || warmHandoffPredecessor.neuralEnded || warmHandoffPredecessor.outputClosed ||
               warmHandoffPredecessor.steerSuccessor || warmHandoffPredecessor.controller.signal.aborted ||
@@ -2271,7 +2280,7 @@ export class ChatActionController extends EventEmitter {
         await waitForTurnNeuralBoundary(warmHandoffPredecessor, controller.signal);
         const exactYield = warmHandoffPredecessor.neuralSteered && warmHandoffPredecessor.steerSuccessor === turnId &&
           turn.attentionEpoch !== undefined && warmHandoffPredecessor.attentionEpoch === turn.attentionEpoch;
-        if (strictMobileSteer && !exactYield)
+        if (strictRemoteSteer && !exactYield)
           throw new Error("The original reply did not yield to this direction; no new reply was started.");
         if (exactYield && turn.attentionEpoch !== undefined) {
           await this.warmTaskAttachmentTransfer?.({ brainId,

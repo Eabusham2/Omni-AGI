@@ -11,6 +11,7 @@ Omni is research software. You're training a new model, not opening a chat with 
 ## What you can do
 
 - **Work in one conversation.** Attach a file, queue a follow-up, or steer a reply in progress. Turn on [Best Work](docs/v2/USER_GUIDE.md#ponder-best-work-and-active-mode) for difficult tasks: you can inspect or steer individual drafts, and only the selected draft can act on a tool request.
+- **Code in VS Code.** Pair [Omni & Mangum SI Code](https://github.com/Eabusham2/Omni-Mangum-Code#connect) through **Settings → Phone companion → Pair a phone**. The sidebar mirrors your existing conversation. Approve workspace tools separately to share files and diagnostics.
 - **Teach your brain.** Learn from text, documents, folders, datasets, images, audio, video, web sources, and skill bundles. Optional starter materials help you choose a first learning set.
 - **Work with media.** Ask for images, audio, or video in chat, use voice calls and permitted camera or screen input, and save imagination recordings. These use the brain's native multimodal regions.
 - **Personalize a brain.** In [Personalization → About you](docs/v2/USER_PROFILE.md), save preferences, files, notes from an Obsidian vault, or conversation exports from other AI apps. Choose which brains learn them. Linking a live vault is separate from importing notes.

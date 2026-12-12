@@ -79,7 +79,7 @@ function checkedChat(value: Record<string, unknown>): IdeChatRequest {
 function checkedWorkspace(value: Record<string, unknown>): IdeWorkspaceRegistration {
   fields(value, ["id", "label", "url", "bearerToken"]);
   const workspaceId = id(value.id, "workspace id");
-  if (typeof value.label !== "string" || !value.label.trim() || value.label.length > 160 || /[\0\r\n]/.test(value.label))
+  if (typeof value.label !== "string" || !value.label.trim() || /[\0\r\n]/.test(value.label))
     throw new IdeSessionError(400, "Invalid IDE workspace label.");
   let url: URL;
   try { url = new URL(typeof value.url === "string" ? value.url : ""); } catch { throw new IdeSessionError(400, "Invalid IDE workspace address."); }
@@ -88,7 +88,10 @@ function checkedWorkspace(value: Record<string, unknown>): IdeWorkspaceRegistrat
     throw new IdeSessionError(400, "The IDE workspace must use its exact loopback /mcp endpoint.");
   if (typeof value.bearerToken !== "string" || !/^[A-Za-z0-9_-]{40,256}$/.test(value.bearerToken))
     throw new IdeSessionError(400, "Invalid IDE workspace credential.");
-  return { id: workspaceId, label: value.label.trim(), url: url.href, bearerToken: value.bearerToken };
+  // Consent, ownership and the saved MCP row must use the same display label.
+  const label = value.label.trim().slice(0, 120).replace(/[\uD800-\uDBFF]$/, "").trimEnd();
+  if (!label) throw new IdeSessionError(400, "Invalid IDE workspace label.");
+  return { id: workspaceId, label, url: url.href, bearerToken: value.bearerToken };
 }
 function wireState(state: string): IdeTurnState {
   if (state === "started" || state === "queued") return state;
@@ -102,6 +105,7 @@ function wireState(state: string): IdeTurnState {
  * retained, cloned or serialized here; committed bodies use the ledger route. */
 export class IdeSessionBridge {
   private readonly sessions = new Map<string, Session>();
+  private readonly committed = new WeakSet<IdeActiveTurn>();
   private readonly owners = new Map<string, WorkspaceOwner>();
   private readonly workspaceBusy = new Set<string>();
   private loadedOwners?: Promise<void>;
@@ -202,6 +206,8 @@ export class IdeSessionBridge {
         if (turn) turn.actions = [...(turn.actions ?? []).filter(value => value.id !== action.id), action].slice(-64);
         this.publish(event.brainId, { type: "action", turnId: event.turnId, action }, event.createdAt);
       } else if (event.type === "chat-reply-committed") {
+        // Stay busy until optional actions finish, but stop accepting directions.
+        if (turn) this.committed.add(turn);
         // IDs only: reading or serializing the protected messages here would
         // create a new unadmitted native result/copy consumer.
         this.publish(event.brainId, { type: "commit", turnId: event.turnId,
@@ -229,7 +235,11 @@ export class IdeSessionBridge {
     if (previous) return { protocolVersion: 1, brainId, turnId: request.turnId, accepted: true, duplicate: true };
     if (session.active.has(request.turnId) || brain.messages.some(message => message.turnId === request.turnId))
       throw new IdeSessionError(409, "This turn is already present in the app. Refresh its history instead of sending it again.");
-    if (request.replacesTurnId) this.requireActive(brainId, request.replacesTurnId);
+    if (request.replacesTurnId) {
+      const previousTurn = session.active.get(request.replacesTurnId);
+      if (!previousTurn || previousTurn.state !== "started" || this.committed.has(previousTurn))
+        throw new IdeSessionError(409, "The original reply is no longer available to steer.");
+    }
     if (session.active.size >= 64) throw new IdeSessionError(409, "Finish the existing queued turns first.");
     session.requests.set(request.turnId, hash);
     while (session.requests.size > 1024) {
@@ -288,6 +298,7 @@ export class IdeSessionBridge {
       try { await this.options.actions.resolveIdeActionReview(brainId, turnId, actionEventId, reviewId, choice as MobileToolReviewChoice, origin); requested = true; }
       catch { throw new IdeSessionError(409, "The app did not authorize this exact proposal. Refresh its permissions and review."); }
     } else throw new IdeSessionError(400, "Unsupported IDE control.");
+    if (!requested) throw new IdeSessionError(409, "The app could not apply this control. Refresh the active session.");
     return { protocolVersion: 1, brainId, turnId, action, requested, ...(newTurnId ? { newTurnId } : {}) };
   }
   private ownerKey(deviceId: string, brainId: string, workspaceId: string): string { return digest([deviceId, brainId, workspaceId]); }
@@ -299,6 +310,8 @@ export class IdeSessionBridge {
         for (const owner of document.owners as WorkspaceOwner[]) {
           if (!owner || !ID.test(owner.deviceId) || !ID.test(owner.brainId) || !ID.test(owner.id) || !ID.test(owner.serverId) ||
               typeof owner.url !== "string" || typeof owner.label !== "string" || !/^[a-f0-9]{64}$/.test(owner.digest)) throw new Error();
+          // Older IDE registrations saved the full name even when MCP shortened it.
+          owner.label = owner.label.slice(0, 120);
           this.owners.set(this.ownerKey(owner.deviceId, owner.brainId, owner.id), owner);
         }
       } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw new IdeSessionError(409, "The saved IDE workspace ownership needs review in the app."); }

@@ -4,6 +4,13 @@ import { DesktopHostChatResultRouter } from "../src/preload/hostChatResultRouter
 import type { ChatResult, ChatStreamEvent } from "../src/shared/types";
 
 describe("IDE desktop session adoption", () => {
+  it("never turns a late IDE direction into a standalone chat", async () => {
+    const chat = vi.fn(async () => { throw new Error("unexpected chat"); });
+    const controller = new ChatActionController({ chat }, { execute: vi.fn(), cancel: () => 0 }, { start: vi.fn() });
+    await expect(controller.sendIdeTurn("brain", "Change course", "next", "ended")).rejects.toThrow(/no longer available/);
+    expect(chat).not.toHaveBeenCalled();
+  });
+
   it("reviews exact ended desktop proposals through IDE authority without granting mobile ownership", async () => {
     const action = { kind: "tool" as const, source: "brain" as const, toolId: "system.files", action: "read", arguments: { path: "example.ts" } };
     const time = new Date().toISOString();

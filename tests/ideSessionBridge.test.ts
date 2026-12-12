@@ -14,7 +14,7 @@ const when = async (predicate: () => boolean) => {
   expect(predicate()).toBe(true);
 };
 
-async function fixture(options: { approve?: boolean; replayLimit?: number } = {}) {
+async function fixture(options: { approve?: boolean; replayLimit?: number; acceptControls?: boolean } = {}) {
   const root = await mkdtemp(join(tmpdir(), "omni-ide-session-"));
   const brain = { id: "brain", name: "Existing brain", readiness: { state: "ready" }, messages: [] } as unknown as BrainDocument;
   const actions = Object.assign(new EventEmitter(), {
@@ -44,18 +44,18 @@ async function fixture(options: { approve?: boolean; replayLimit?: number } = {}
     createdAt: "2026-12-05T12:00:00.000Z", ...event
   } as ChatStreamEvent);
   const bridge = new IdeSessionBridge({
-    product: "Magnum AI", version: "3.0.1", root, actions,
+    product: "Omni AGI Studio", version: "3.0.8", root, actions,
     readyBrain: async id => { if (id !== brain.id) throw new Error("Wrong brain"); return brain; },
     dispatch: async request => { dispatched.push(request); emit({ type: "chat-state", state: "started", turnId: request.turnId }); await generation; },
-    pause: async (_brain, turnId) => { pauses.push(turnId); return true; },
-    bestWork: async () => true,
+    pause: async (_brain, turnId) => { pauses.push(turnId); return options.acceptControls ?? true; },
+    bestWork: async () => options.acceptControls ?? true,
     workspaces: {
       approve: async review => { prompts.push(review.url); return options.approve !== false; },
       list: async () => registered,
       add: async request => {
         if (request.scope !== "instance" || request.brainId !== "brain" || request.transport !== "http") throw new Error("Unscoped registration");
         const row = { brainId: "brain", id: request.id, registryId: request.id, endpoint: request.url!,
-          label: request.label, transport: "http", scope: "instance", ownerBrainId: "brain", connected: true,
+          label: request.label.slice(0, 120), transport: "http", scope: "instance", ownerBrainId: "brain", connected: true,
           credentialConfigured: true, globallyEnabled: true, defaultEnabled: true, accessOverride: "inherit",
           effectiveEnabled: true, tools: [{ id: "mcp.ide.read", remoteName: "read", actions: ["call"], inputSchema: {} }]
         } satisfies McpServerSummary;
@@ -89,7 +89,7 @@ describe("paired IDE session bridge", () => {
     expect((await fetch(`${f.base}/v1/ide/capabilities`)).status).toBe(401);
     expect((await f.request("/v1/ide/capabilities")).status).toBe(200);
     expect(await (await f.request("/v1/ide/capabilities")).json()).toMatchObject({ protocolVersion: 1,
-      product: "Magnum AI", capabilities: { chat: true, events: true, workspace: true } });
+      product: "Omni AGI Studio", capabilities: { chat: true, events: true, workspace: true } });
     expect((await fetch(`${f.base}/v1/ide/capabilities`, { headers: { ...f.headers, origin: f.base } })).status).toBe(403);
     expect((await fetch(`${f.base}/companion/api/v1/ide/capabilities`, { headers: { ...f.headers,
       origin: f.base, "sec-fetch-site": "same-origin" } })).status).not.toBe(200);
@@ -188,6 +188,18 @@ describe("paired IDE session bridge", () => {
     expect((await f.request("/v1/brains/brain/ide/control", { action: "stop", turnId: "desktop-turn" })).status).toBe(401);
   });
 
+  it("does not acknowledge rejected controls or steer after a reply commits while tools finish", async () => {
+    const f = await fixture({ acceptControls: false });
+    f.emit({ type: "chat-state", state: "started" });
+    const control = (body: object) => f.request("/v1/brains/brain/ide/control", { turnId: "desktop-turn", ...body });
+    expect((await control({ action: "pause" })).status).toBe(409);
+    expect((await control({ action: "best-work", episodeId: "episode", text: "Try another path" })).status).toBe(409);
+    f.emit({ type: "chat-reply-committed", humanMessage: { id: "h" }, brainMessage: { id: "b" } } as ChatStreamEvent);
+    expect((await control({ action: "steer", newTurnId: "late", input: "Change course" })).status).toBe(409);
+    expect(f.dispatched).toEqual([]);
+    expect(f.bridge.snapshot("brain").activeTurns).toHaveLength(1);
+  });
+
   it("binds steer to the active predecessor, exact pending review and unchanged tool permission checks", async () => {
     const f = await fixture(); f.emit({ type: "chat-state", state: "started" });
     expect((await f.request("/v1/brains/brain/ide/control", { action: "steer", turnId: "desktop-turn", newTurnId: "successor", input: "Use the other function" })).status).toBe(200);
@@ -201,7 +213,7 @@ describe("paired IDE session bridge", () => {
 
   it("requires app consent before contacting a loopback MCP workspace and returns actual Ask-level permissions", async () => {
     const denied = await fixture({ approve: false });
-    const body = { id: "workspace", label: "Project in VS Code", url: "http://127.0.0.1:43123/mcp", bearerToken: "x".repeat(43) };
+    const body = { id: "workspace", label: "VS Code: " + "project, ".repeat(16), url: "http://127.0.0.1:43123/mcp", bearerToken: "x".repeat(43) };
     expect((await denied.request("/v1/brains/brain/ide/workspace", body)).status).toBe(403);
     expect(denied.registered).toEqual([]); expect(denied.prompts).toHaveLength(1);
     const f = await fixture();

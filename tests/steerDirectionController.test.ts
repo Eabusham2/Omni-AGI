@@ -95,7 +95,7 @@ describe("controller-owned durable steering receipts (synthetic native boundary 
     }
   );
 
-  it("moves a phone direction only after the matching predecessor yields", async () => {
+  it.each(["phone", "IDE"])("moves a %s direction only after the matching predecessor yields", async source => {
     let release!: (value: ChatResult) => void;
     const held = new Promise<ChatResult>(resolve => { release = resolve; });
     const firstResult = result(accepted("original-task").humanMessage, "steered");
@@ -105,9 +105,12 @@ describe("controller-owned durable steering receipts (synthetic native boundary 
     const { controller: actions } = controller(service), transfer = vi.fn(async () => undefined);
     actions.setWarmTaskAttachmentTransfer(transfer);
     const signal = new AbortController().signal;
-    const first = actions.sendMobileTurn("owner", "Original", signal, "original-task", async () => undefined);
+    const first = source === "phone"
+      ? actions.sendMobileTurn("owner", "Original", signal, "original-task", async () => undefined)
+      : actions.send("owner", "Original", signal, "original-task");
     await vi.waitFor(() => expect(service.chat).toHaveBeenCalledTimes(1));
-    await actions.sendMobileTurn("owner", "Use the blue version", signal, "direction-one", async () => undefined, undefined, metadata());
+    if (source === "phone") await actions.sendMobileTurn("owner", "Use the blue version", signal, "direction-one", async () => undefined, undefined, metadata());
+    else await actions.sendIdeTurn("owner", "Use the blue version", "direction-one", "original-task");
     await first;
     expect(transfer).toHaveBeenCalledOnce();
     expect(service.chat).toHaveBeenCalledTimes(2);
