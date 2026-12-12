@@ -1,6 +1,6 @@
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { createServer, type Server } from "node:http";
-import { assertSafeRemoteUrl, readResponseBounded } from "./brainService";
+import { assertSafeRemoteUrl, readResponseBounded, safeFetch } from "./brainService";
 import type { SecureSecretStore } from "./secureSecretStore";
 import type { McpOAuthStart, McpOAuthStatus } from "../shared/mcpAuth";
 import { GOOGLE_WORKSPACE_ACCOUNT, GOOGLE_WORKSPACE_AUTHORITY, GOOGLE_WORKSPACE_RESOURCE, GOOGLE_WORKSPACE_SCOPES,
@@ -56,9 +56,10 @@ export class McpOAuthService {
 
   constructor(private readonly secrets: SecureSecretStore, private readonly options: {
     openBrowser: (url: string) => Promise<void>;
-    fetcher?: typeof fetch;
     /** Test-injected network validation; production always uses the remote-address boundary. */
     validateNetwork?: (url: URL, allowLoopback: boolean) => Promise<void>;
+    /** Test-only paired policy/transport seam for deterministic OAuth fixtures. */
+    protectedFetch?: (url: URL, init: RequestInit, allowLoopback: boolean) => Promise<Response>;
     onChange?: (id: string, status: McpOAuthStatus) => void;
     timeoutMs?: number;
   }) {}
@@ -133,10 +134,13 @@ export class McpOAuthService {
   }
   private async request(url: string, init: RequestInit, signal: AbortSignal, allowLoopback = false): Promise<Response> {
     const parsed = new URL(url);
-    await this.validateURL(parsed, allowLoopback);
-    signal.throwIfAborted();
-    return (this.options.fetcher ?? fetch)(parsed.href, { ...init, redirect: "error",
-      signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]) });
+    const requestInit = { ...init, redirect: "manual" as const,
+      signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]) };
+    // Deterministic tests may replace the complete protected request. Production
+    // OAuth always uses the same address-bound primitive as web.fetch.
+    if (this.options.protectedFetch) return this.options.protectedFetch(parsed,
+      { ...requestInit, redirect: "error" }, allowLoopback);
+    return safeFetch(parsed, requestInit, 0, { allowLoopback });
   }
   private async json(url: string, signal: AbortSignal, allowLoopback = false, init: RequestInit = {}): Promise<Record<string, unknown> | undefined> {
     const response = await this.request(url, { ...init, headers: { accept: "application/json", ...init.headers } }, signal, allowLoopback);

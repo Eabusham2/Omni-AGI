@@ -556,7 +556,7 @@ export class McpClientService {
   ) {
     this.registryStore = new McpRegistryStore(registryPath);
     this.presetCatalog = new McpPresetCatalog(fetcher);
-    this.oauth = new McpOAuthService(secrets, { ...authOptions, fetcher,
+    this.oauth = new McpOAuthService(secrets, { ...authOptions,
       openBrowser: authOptions.openBrowser ?? (async () => { throw new Error("Browser sign-in is unavailable on this host."); }),
       onChange: (id, status) => {
         if (status.state === "authorizing") this.oauthAccountChanges.add(id);

@@ -43,7 +43,8 @@ function fixture({ configured = true, limited = false } = {}) {
   const client = new McpClientService(registry, secrets, brain, fetcher, {
     ...(configured ? { googleWorkspace: { clientId: "example.apps.googleusercontent.com", clientSecret: "test-only" } } : {}),
     openBrowser: async url => { browsers.push(new URL(url)); },
-    validateNetwork: async () => undefined
+    validateNetwork: async () => undefined,
+    protectedFetch: (url, init) => fetcher(url.href, init)
   });
   clients.push(client);
   async function consent() {

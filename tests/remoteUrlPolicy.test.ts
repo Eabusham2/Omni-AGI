@@ -82,13 +82,11 @@ describe("remote and loopback web-learning URL policy", () => {
       status: 302,
       headers: { Location: "http://2130706433:41839/admin" }
     }));
-    vi.stubGlobal("fetch", fetchMock);
-
     await expect(safeFetch(
       new URL("https://93.184.216.34/start"),
       {},
       5,
-      { allowLoopback: true }
+      { allowLoopback: true, request: async (url, init) => fetchMock(url, init) }
     )).rejects.toThrow(/remote URL redirect cannot target a loopback/i);
     expect(fetchMock).toHaveBeenCalledOnce();
   });
@@ -100,17 +98,33 @@ describe("remote and loopback web-learning URL policy", () => {
         headers: { Location: "http://127.0.0.2:41839/final" }
       }))
       .mockResolvedValueOnce(new Response("local source", { status: 200 }));
-    vi.stubGlobal("fetch", fetchMock);
-
     const response = await safeFetch(
       new URL("http://127.0.0.1:41839/start"),
       {},
       5,
-      { allowLoopback: true }
+      { allowLoopback: true, request: async (url, init) => fetchMock(url, init) }
     );
     expect(response.status).toBe(200);
     await expect(response.text()).resolves.toBe("local source");
     expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("binds every redirect hop to the address approved by that hop's DNS decision", async () => {
+    const resolveHostname = vi.fn(async (hostname: string) =>
+      hostname === "first.example" ? ["93.184.216.34"] : ["1.1.1.1"]);
+    const request = vi.fn(async (url: URL, _init: RequestInit, address: string) =>
+      url.hostname === "first.example"
+        ? new Response(null, { status: 302, headers: { Location: "https://second.example/final" } })
+        : new Response(`${url.hostname} via ${address}`, { status: 200 }));
+
+    const response = await safeFetch(new URL("https://first.example/start"), {}, 5, {
+      resolveHostname,
+      request
+    });
+
+    await expect(response.text()).resolves.toBe("second.example via 1.1.1.1");
+    expect(resolveHostname.mock.calls).toEqual([["first.example"], ["second.example"]]);
+    expect(request.mock.calls.map((call) => call[2])).toEqual(["93.184.216.34", "1.1.1.1"]);
   });
 
   it("keeps Build and Data URL affordances aligned with the main policy", () => {
