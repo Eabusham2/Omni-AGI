@@ -14,7 +14,7 @@ import { EngineSupervisor, type EngineRequestContext } from "../src/main/engineS
 import { AdmittedChatOutputReceive, checkedChatOutputReceiveBegin } from "../src/main/chatOutputReceive";
 import { ChatOutputReceiveExpectation, chatOutputCustodyFor, type ChatOutputReviewHold } from "../src/main/chatOutputCustody";
 import { ChatActionController } from "../src/main/chatActionController";
-import { acknowledgeDesktopChatCopy, publishDesktopChatResult, type ChatOutputDesktopEnvelope } from "../src/main/chatOutputDesktopSink";
+import { acknowledgeDesktopChatCopy, publishDesktopChatResult, publishHostDesktopChatResultWithRecovery, type ChatOutputDesktopEnvelope } from "../src/main/chatOutputDesktopSink";
 import { withBrainWrite } from "../src/main/brainWriteCoordinator";
 import { DEFAULT_CONFIG, type ChatResult, type WorkingMemoryResourcePlan } from "../src/shared/types";
 import type { ResourcePlanner } from "../src/main/resourcePlanner";
@@ -186,6 +186,21 @@ async function internalHeaderReview(x: Awaited<ReturnType<typeof fixture>>) {
 }
 
 describe("original Service output composition", () => {
+  it("publishes an IDE-owned terminal result to the actual desktop actor without a fabricated IPC invocation or early source retirement", async () => {
+    const x = await fixture("body", { desktop: true });
+    const result = await x.service.chat("brain", "hello", undefined, undefined, "logical-turn");
+    let envelope: ChatOutputDesktopEnvelope | undefined;
+    Object.assign(x.desktopEvent.sender, { send(channel: string, value: ChatOutputDesktopEnvelope) {
+      expect(channel).toBe("omni:chat:host-result"); envelope = value;
+    } });
+    await publishHostDesktopChatResultWithRecovery(() => x.desktopEvent.sender, result, x.service, () => undefined);
+    expect(envelope?.result).toBe(result);
+    expect(x.internal.liveChatTurns.size).toBe(1);
+    await acknowledgeDesktopChatCopy(x.desktopEvent, envelope!.receipt);
+    expect(x.internal.liveChatTurns.size).toBe(0);
+    expect(x.stream).toHaveBeenCalledOnce(); expect(x.save).toHaveBeenCalledOnce();
+  });
+
   it("publishes all proposals before ACK, preserves current config, and keeps real copy ownership after returning", async () => {
     const x = await fixture(), result = await x.service.chat("brain", "hello", undefined, undefined, "logical-turn");
     expect(result.brain.config.systemRamSharePercent).toBe(75); expect(result.proposedActions).toHaveLength(3);

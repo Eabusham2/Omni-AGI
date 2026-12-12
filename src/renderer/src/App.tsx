@@ -4222,9 +4222,10 @@ function ChatWorkspace({
         }
         return;
       }
-      if (!generationPhasesRef.current.has(event.turnId) && isVisibleScheduledWake(event, brain.id, null)) {
-        // Clock owns the saved task and occurrence. Open only its real Main
-        // stream; unrelated internal learning/research turns remain hidden.
+      if (!generationPhasesRef.current.has(event.turnId) && (isVisibleScheduledWake(event, brain.id, null) ||
+          event.type === "chat-state" && event.state === "started" && event.hostInitiated === "ide")) {
+        // Only trusted Main clock/IDE starts can open another display lane;
+        // unrelated internal learning/research turns remain hidden.
         generationPhasesRef.current.set(event.turnId, "responding");
         scheduledStreamTurnsRef.current.add(event.turnId);
         // A human may have submitted while the Clock was acquiring its turn.
@@ -4472,6 +4473,21 @@ function ChatWorkspace({
         outputRecoveryTurnRef.current = notice.turnId; setChatDeliveryStatus(notice.notice);
       }
     });
+    const removeHostResult = window.omni.chat.onHostResult?.(brain.id, result => {
+      const turnId = result.brainMessage.turnId ?? result.humanMessage.turnId ?? result.desktopOutputCopy?.turnId;
+      const accepted = !!turnId && cleanupFence.acceptsTurn(turnId) && currentBrainIdRef.current === brain.id;
+      try {
+        if (!accepted) return;
+        setSessionCommittedMessages(current => mergeCommittedChatMessages(current, [result.humanMessage, result.brainMessage]).slice(-240));
+        setUncommittedOutputs(current => reconcileUncommittedChatOutputs(current, turnId));
+        setOptimisticHumans(current => reconcileCompletedChatTurn(current, turnId, result.humanMessage));
+        if (result.actionEvents?.length) setActionEvents(current => result.actionEvents!.reduce(mergeChatActionEvent, current));
+        // An older optional action lane must not replace newer whole-document
+        // counters; refresh metadata through the existing app path instead.
+        void window.omni?.brain.get(brain.id).then(onBrainChangeRef.current).catch(() => undefined);
+        void loadLatestConversation().catch(() => undefined);
+      } finally { adoptDesktopChatCopy(result, !accepted); }
+    });
     void window.omni.chat.attachIdleSpeech?.(brain.id).catch(() => {
       // This requests only the current loaded owner. No idle pass/Load is
       // started when the renderer opens while that identity is inactive.
@@ -4479,6 +4495,7 @@ function ChatWorkspace({
     return () => {
       removeListener();
       removeOutputRecovery?.();
+      removeHostResult?.();
       batcher.reset();
       if (tokenBatcherRef.current === batcher) tokenBatcherRef.current = null;
       streamSequenceRef.current.clear();
