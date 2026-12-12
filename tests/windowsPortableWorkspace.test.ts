@@ -53,6 +53,10 @@ function fakeRepository(root: string, importCalls: { count: number }, onExport?:
       await guard?.(); expect(mode).toBe("private-archive"); await hooks?.checkpoint({ phase: "synthetic-export", label: "No native archive writer in this fake adapter" }); await onExport?.();
       const payload: FakePayload = { brain: JSON.parse(await readFile(join(directory(id), "brain.json"), "utf8")), history: await readFile(join(directory(id), "history.fixture"), "utf8"),
         context: await readFile(join(directory(id), "context.fixture"), "utf8"), rawSource: "Synthetic retained source bytes" };
+      if (hooks?.includeRawHistory === false) {
+        payload.history = ""; payload.brain.messages = []; payload.brain.originChecksum = "b".repeat(64);
+        hooks.onExportOriginChecksum?.(payload.brain.originChecksum);
+      }
       await writeFile(destination, JSON.stringify(payload));
     },
     importBundle: async (path, _options, hooks) => {
@@ -344,6 +348,37 @@ describe("POSIX portable workspace native layout (inert fixtures only)", () => {
 });
 
 describe("Windows portable workspace source contract (tiny fake files; no model/package execution)", () => {
+  it("binds both pending and persisted creation receipts to the history choice, defaulting to a complete copy", async () => {
+    const f = await fixture(), hooks = f.session("history-choice").hooks;
+    const request = { brainId, requestId: "history-choice", runtimeDirectory: f.windows, destination: f.output, presentation };
+    const full = f.service.create(request, hooks);
+    await expect(f.service.create(request, { ...hooks, includeRawHistory: false })).rejects.toThrow(/operands/);
+    const created = await full;
+    const restarted = new PortableWorkspaceService(f.dependencies);
+    await expect(restarted.create(request, { ...hooks, includeRawHistory: true })).resolves.toEqual(created);
+    await expect(restarted.create(request, { ...hooks, includeRawHistory: false })).rejects.toThrow(/operands/);
+    await expect(restarted.create(request, { ...hooks, includeRawHistory: "false" as unknown as boolean })).rejects.toThrow(/history/i);
+  });
+  it("prepares a history-free copy against its exported origin while leaving the original unchanged", async () => {
+    const f = await fixture(), before = await readFile(join(f.source, brainId, "brain.json"));
+    const request = { brainId, requestId: "omit-history", runtimeDirectory: f.windows, destination: f.output, presentation };
+    await f.service.create(request, { ...f.session(request.requestId).hooks, includeRawHistory: false });
+    const manifest = JSON.parse(await readFile(join(f.output, "portable-workspace.json"), "utf8"));
+    expect(manifest.selected.originChecksum).toBe("b".repeat(64));
+    const dest = await f.destination();
+    await dest.service.prepare({ requestId: "prepare" }, f.session("prepare").hooks);
+    expect(await dest.repo.get(brainId)).toMatchObject({ messages: [], originChecksum: "b".repeat(64) });
+    expect(await readFile(join(f.source, brainId, "brain.json"))).toEqual(before);
+    await expect(f.service.create(request, f.session(request.requestId).hooks)).rejects.toThrow(/operands/);
+  });
+  it("refuses to publish a history-free copy if the exporter did not report the projected origin", async () => {
+    const f = await fixture(), originalExport = f.dependencies.repository.exportBundle;
+    f.dependencies.repository.exportBundle = (id, path, mode, hooks, guard) =>
+      originalExport(id, path, mode, hooks && { ...hooks, onExportOriginChecksum: undefined }, guard);
+    const request = { brainId, requestId: "unknown-origin", runtimeDirectory: f.windows, destination: f.output, presentation };
+    await expect(f.service.create(request, { ...f.session(request.requestId).hooks, includeRawHistory: false })).rejects.toThrow(/origin/i);
+    expect(await readdir(f.root)).not.toContain("portable-output");
+  });
   it("copies the chosen runtime, complete synthetic selected archive and typed settings without private runtime data, padding or old device grants", async () => {
     const f = await fixture(); await mkdir(join(f.windows, "data")); await writeFile(join(f.windows, "data", "integration-secrets.json"), "dummy excluded fixture, not a real key");
     const original = await readFile(join(f.source, brainId, "context.fixture")); const result = await f.create();

@@ -13,7 +13,7 @@ import { DatabaseSync } from "node:sqlite";
 import type { BrainStorageOperationHooks } from "./brainStorageOperations";
 import { assertSafeArchivePath, streamFileSha256, type StreamingZipSource } from "./streamingZip";
 import { copyMutableFileIsolated, snapshotMutableSqliteIsolated, writeMutableFileIsolated } from "./mutableFileIsolation";
-import { collectConnectedExecutionInputs, validateConnectedExecutionArchive } from "./connectedExecutionPortability";
+import { collectConnectedExecutionInputs, connectedExecutionEntries, validateConnectedExecutionArchive } from "./connectedExecutionPortability";
 import { sqliteFilename } from "./sqliteFilename";
 import { validateBasicNativeArchitectureDescriptor } from "./basicNativeArchitecture";
 import { validateBasicConnectedArchitectureDescriptor, type BasicConnectedArchitectureDescriptor,
@@ -308,6 +308,69 @@ function emptyArchive(): ConnectedArchive {
   return { manifest: { format: FORMAT, formatVersion: 1, files: {} }, files: new Map() };
 }
 
+// Parent generation seals cover the complete inventory, including its original
+// host ledgers. A projected copy would no longer be the authenticated parent.
+function rejectSealedHistory(kind: string): never {
+  throw new Error("Cannot exclude raw history: this merge retains " + kind +
+    " in sealed parent state. Export with raw history only if you intend to share those records.");
+}
+
+// A newly created parent already has an origin receipt, even before any chat.
+const originReceipt = "json_extract(payload_json,'$.kind') IS 'system' AND json_extract(payload_json,'$.summary') IS 'Immutable origin created.' AND json_type(payload_json,'$.detail') IS NULL";
+const historyQueries = new Map([
+  ["conversation/ledger.sqlite3", "SELECT 1 FROM entries LIMIT 1"],
+  ["engine/conversation.sqlite3", "SELECT 1 FROM entries LIMIT 1"],
+  ["engine/connected-runtime.sqlite3", "SELECT 1 FROM conversation_payloads LIMIT 1"],
+  ["activity/ledger.sqlite3", "SELECT 1 FROM journal_entries WHERE NOT (" + originReceipt + ") LIMIT 1"],
+  ["merge/host-history.sqlite3", "SELECT 1 FROM records WHERE CASE WHEN kind='journal' THEN NOT (" + originReceipt +
+    ") ELSE kind IS NULL OR kind NOT IN ('file','training-source','artifact') END LIMIT 1"],
+  ["engine/events.sqlite3", "SELECT 1 FROM events WHERE kind NOT IN ('brain-created','ground-up-curriculum-trained'," +
+    "'checkpoint-tensor-recovered','candidate-recovered','fresh-attention','substrate-growth-paused','slow-training'," +
+    "'ingestion-batch-commit','ingestion','config-updated','evolution-replay') LIMIT 1"],
+  ["engine/state/working-memory.sqlite3", "SELECT 1 FROM working_pages WHERE EXISTS (SELECT 1 FROM json_tree(metadata_json) " +
+    "WHERE key IN ('text','content','arguments','output','prompt','message')) LIMIT 1"]
+]);
+
+function containsWorkspaceHistory(value: unknown): boolean {
+  if (Array.isArray(value)) return value.some(containsWorkspaceHistory);
+  if (!value || typeof value !== "object") return false;
+  return Object.entries(value).some(([key, item]) =>
+    /^(?:text|content|arguments|output|prompt|message|messages|actions|publishedText|rawText|tokenIds)$/.test(key)
+      ? item != null && item !== "" && (!Array.isArray(item) || item.length > 0) : containsWorkspaceHistory(item));
+}
+
+async function requireHistoryFreeDependency(path: string, source: StreamingZipSource, descriptor: DependencyDescriptor,
+  options: WholeBrainCatalogReadOptions): Promise<void> {
+  // Resolve both nested parents and the engine-local connected-inputs aliases.
+  const local = path.replace(/^.*\bmerge\/parents\/[^/]+\//, "").replace(/^engine\/origin\//, "engine/");
+  if (/^(?:snapshots|questions\/records)\//.test(local) ||
+      /^engine\/(?:action-result-learning\/(?:jobs|evidence)|operational-tool-intents|operational-mcp-tasks|agent-operations|agent-observations|host-chat-results|connected-execution-inputs|app-observation-audits|snapshots)\//.test(local) ||
+      local.startsWith("engine/.execution/") && local !== "engine/.execution/unloaded.json") {
+    rejectSealedHistory("saved actions, turns or recovery points");
+  }
+  const query = historyQueries.get(local);
+  if (query) {
+    const db = new DatabaseSync(sqliteFilename(source.sourcePath!), { readOnly: true });
+    let found: boolean;
+    try {
+      db.exec("PRAGMA trusted_schema=OFF; PRAGMA query_only=ON");
+      found = !!db.prepare(query).get();
+    } catch {
+      rejectSealedHistory("a ledger whose history cannot be verified");
+    } finally { db.close(); }
+    if (found) rejectSealedHistory("conversation, action or journal records");
+  }
+  if (!/^(?:(?:engine\/)?brain\.json|origin\.json|engine\/state\/basic-identity\/[a-f0-9]{64}\.json)$/.test(local)) return;
+  const state = await admittedArchiveJson(source, descriptor, options);
+  const populated = (value: unknown) => value != null && (!Array.isArray(value) || value.length > 0);
+  if (["messages", "traces", "actions", "completed_chat_turns", "accepted_chat_inputs", "pending_chat_slow_learning",
+    "completed_chat_slow_learning", "recent_token_context", "native_execution"].some(key => populated(state[key]))
+    || [state.workspace_items, state.workingMemory, state.runtime_card, state.current_context, state.conversation].some(containsWorkspaceHistory)
+    || state.connected_executions && populated(record(state.connected_executions).entries)
+    || state.journal && (!Array.isArray(state.journal) || state.journal.some(item => item.kind !== "system" ||
+      item.summary !== "Immutable origin created." || item.detail !== undefined))) rejectSealedHistory("saved chat or action metadata");
+}
+
 /** Collect only committed regional generations, synthesizing private mirrors.
  * Immutable parent trees retain ALL original files, including source code.
  */
@@ -322,9 +385,16 @@ export async function collectConnectedArchive(options: {
 }): Promise<ConnectedArchive | undefined> {
   const { instanceRoot, scopes, operation } = options;
   if (!scopes.some(scope => record(scope.metadata).connected_regions !== undefined)) return undefined;
+  if (operation?.includeRawHistory === false && scopes.some(scope => connectedExecutionEntries(scope.metadata).length)) {
+    rejectSealedHistory("an inherited turn checkpoint");
+  }
   const archive = emptyArchive();
   const hasBasic = scopes.some(scope => basicArchiveDescriptor(record(scope.metadata))?.formatVersion === 7);
-  const add = (path: string, source: StreamingZipSource) => addFile(archive, path, source, operation?.signal);
+  const add = async (path: string, source: StreamingZipSource) => {
+    await addFile(archive, path, source, operation?.signal);
+    if (operation?.includeRawHistory === false) await requireHistoryFreeDependency(path, source,
+      archive.manifest.files[path]!, { ...options.catalogOptions, signal: operation.signal });
+  };
   await mkdir(options.stagingDirectory, { recursive: true });
   const snapshotSqlite = async (source: string): Promise<string> => {
     operation?.signal.throwIfAborted();
@@ -362,6 +432,17 @@ export async function collectConnectedArchive(options: {
     }
   };
   await walk("merge");
+  if (operation?.includeRawHistory === false) {
+    // The merge store also keeps opaque copies of parent files. Only ship
+    // copies whose logical originals passed the checks above.
+    const inspected = new Set<string>();
+    for (const [path, file] of Object.entries(archive.manifest.files)) {
+      if (path.startsWith("merge/parents/") && !path.includes("/merge/blobs/")) inspected.add(file.sha256);
+    }
+    for (const [path, file] of Object.entries(archive.manifest.files)) {
+      if (/(?:^|\/)merge\/blobs\//.test(path) && !inspected.has(file.sha256)) rejectSealedHistory("an unclassified parent copy");
+    }
+  }
   await add("full-merge.json", { name: "full-merge.json", sourcePath: await inside(instanceRoot, "full-merge.json") });
 
   const collectGraphs = async (engine: string, destination: string, states: unknown): Promise<void> => {

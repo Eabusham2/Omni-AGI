@@ -12,10 +12,17 @@ try exactBytes.write(to: incomingBackup)
 try Data([7]).write(to: untouchedFile)
 
 precondition(MobileBackupMode(rawValue: "referenced") == nil)
+let full = MobileBackupSelection(mode: .current, includeRawHistory: true)
+precondition(full.payload as NSDictionary == ["mode": "current", "confirmed": true] as NSDictionary)
+precondition(full.acceptsHistoryHeader(nil) && full.acceptsHistoryHeader("true") && !full.acceptsHistoryHeader("false"))
+let filtered = MobileBackupSelection(mode: .privateArchive, includeRawHistory: false)
+precondition(filtered.payload as NSDictionary == ["mode": "private-archive", "confirmed": true, "includeRawHistory": false] as NSDictionary)
+precondition(filtered.acceptsHistoryHeader("false") && !filtered.acceptsHistoryHeader(nil) &&
+             !filtered.acceptsHistoryHeader("true") && !filtered.acceptsHistoryHeader("0"))
 var backup: MobileBackupArtifact? = try MobileBackupArtifact(download: incomingBackup, suggestedFilename: "host.omni",
-    brainID: "original-brain", mode: .privateArchive)
+    brainID: "original-brain", selection: filtered)
 let backupURL = backup!.fileURL
-precondition(backup?.brainID == "original-brain" && backup?.mode == .privateArchive)
+precondition(backup?.brainID == "original-brain" && backup?.selection == filtered)
 precondition(backupURL.lastPathComponent == "host.omni")
 let copied = try Data(contentsOf: backupURL)
 precondition(copied == exactBytes && !FileManager.default.fileExists(atPath: incomingBackup.path))

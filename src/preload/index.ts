@@ -438,8 +438,8 @@ const api: OmniApi = {
     listSnapshots: (id) => invoke(IPC.brain.listSnapshots, id),
     restoreSnapshot: (id, snapshotId, operationId) =>
       invoke(IPC.brain.restoreSnapshot, id, snapshotId, operationId),
-    export: (id, mode, operationId) =>
-      invoke(IPC.brain.export, id, mode, operationId),
+    export: (id, mode, operationId, includeRawHistory = true) =>
+      invoke(IPC.brain.export, id, mode, operationId, includeRawHistory),
     importFile: (operationId) => invoke(IPC.brain.importFile, operationId),
     onImported: (listener) => {
       const wrapped = (_event: Electron.IpcRendererEvent, brain: Parameters<typeof listener>[0]): void =>

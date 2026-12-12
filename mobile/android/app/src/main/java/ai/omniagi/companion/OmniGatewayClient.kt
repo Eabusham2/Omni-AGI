@@ -60,6 +60,17 @@ enum class MobileBackupMode(val wireValue: String, val label: String) {
     PRIVATE_ARCHIVE("private-archive", "Private archive with Recovery Points"),
 }
 
+data class MobileBackupSelection(val mode: MobileBackupMode, val includeRawHistory: Boolean) {
+    fun requestFields(): Map<String, Any> = buildMap {
+        put("mode", mode.wireValue)
+        put("confirmed", true)
+        // Older Studio versions only support the original full backup request.
+        if (!includeRawHistory) put("includeRawHistory", false)
+    }
+
+    fun acceptsHistoryHeader(value: String?): Boolean = (value ?: "true") == includeRawHistory.toString()
+}
+
 /** Do not open the user's destination until the gateway verified the complete download. */
 internal fun saveVerifiedMobileBackup(cache: File, download: (OutputStream) -> Unit, openDocument: () -> OutputStream) {
     val staged = File.createTempFile("omni-backup-", ".omni", cache)
@@ -1090,17 +1101,20 @@ class OmniGatewayClient(
         return value.getString("name")
     }
 
-    fun exportBackup(brainId: String, mode: MobileBackupMode, output: OutputStream) {
+    fun exportBackup(brainId: String, selection: MobileBackupSelection, output: OutputStream) {
         val connection = open("/v1/brains/${encodePath(brainId)}/export", "POST", true)
         try {
             connection.readTimeout = 0
-            val payload = JSONObject().put("mode", mode.wireValue).put("confirmed", true).toString().toByteArray(StandardCharsets.UTF_8)
+            val payload = JSONObject(selection.requestFields()).toString().toByteArray(StandardCharsets.UTF_8)
             connection.setRequestProperty("content-type", "application/json")
             connection.setRequestProperty("accept", "application/octet-stream")
             connection.doOutput = true
             connection.setFixedLengthStreamingMode(payload.size)
             connection.outputStream.use { it.write(payload) }
             ensureSuccess(connection)
+            require(selection.acceptsHistoryHeader(connection.getHeaderField("x-omni-include-raw-history"))) {
+                "Studio did not confirm the selected history option. Update Studio and try again."
+            }
             val expected = connection.getHeaderFieldLong("content-length", -1)
             require(expected > 0) { "Studio did not declare a complete backup." }
             val written = connection.inputStream.use { source -> source.copyTo(output, 256 * 1024) }

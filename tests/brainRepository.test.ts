@@ -17,6 +17,7 @@ import {
 } from "../src/main/mediaArtifactRegistry";
 import { verifyPortableReplaySqlite } from "../src/main/portableReplayIntegrity";
 import { persistAuthorizedToolIntent } from "../src/main/toolIntentJournal";
+import { CompletedActionEvidenceStore } from "../src/main/completedActionEvidence";
 import type { BrainStorageOperationHooks } from "../src/main/brainStorageOperations";
 import { DEFAULT_CONFIG, type DiskSpaceTelemetry } from "../src/shared/types";
 import { rewriteNativeIdentity } from "../src/main/connectedBrainArchive";
@@ -1576,6 +1577,62 @@ describe("BrainRepository lifecycle", () => {
     });
     await expect(repository.getBlob(digest(payload))).rejects.toThrow();
   });
+
+  it.each(["current", "private-archive", "referenced", "origin"] as const)(
+    "excludes raw chat and completed action data only from the requested export (%s)", async mode => {
+    const brain = await repository.create({ ...DEFAULT_CONFIG, name: "Export history fixture" });
+    await materializeNativeEngineFixture(repository, brain);
+    const directory = repository.brainDirectory(brain.id), engine = join(directory, "engine");
+    const chat = "private-chat-1b4501", argument = "private-argument-57cbd3", output = "private-output-87943a";
+    const now = new Date().toISOString();
+    brain.messages.push({ id: randomUUID(), createdAt: now, role: "human", content: chat });
+    brain.journal!.push({ id: randomUUID(), createdAt: now, kind: "tool", summary: argument, detail: output });
+    await repository.save(brain);
+    for (const scope of [engine, join(engine, "origin")]) {
+      const path = join(scope, "brain.json"), metadata = JSON.parse(await readFile(path, "utf8"));
+      metadata.conversation = await writeNeuralConversationFixture(scope, brain.id, chat);
+      metadata.completed_chat_turns = [{ content: chat }];
+      metadata.pending_chat_slow_learning = [{ humanMessageId: "saved-human", content: chat }];
+      metadata.paged_working_memory = await writeWorkingPagesFixture(scope, output);
+      metadata.current_context = { raw: chat };
+      metadata.workspace_items = [{ content: argument }];
+      metadata.runtime_card.workspace = { content: output };
+      await writeFile(path, JSON.stringify(metadata));
+      const store = new CompletedActionEvidenceStore(scope, brain.id, async () => undefined);
+      const tool = { toolId: "system.shell", action: "run" };
+      await store.stageTool({ ...tool, brainId: brain.id, arguments: { command: argument } },
+        { ...tool, id: randomUUID(), state: "complete", startedAt: now, finishedAt: now, output: { stdout: output } });
+    }
+    await repository.snapshot(brain.id, chat);
+    const beforeHistory = await repository.conversationPage(brain.id);
+    expect(JSON.stringify(beforeHistory.entries)).toContain(chat);
+    const original = await readFile(join(engine, "brain.json"));
+    const path = join(temporaryRoot, "excluded.omni");
+    let birth: string | undefined;
+    await repository.exportBundle(brain.id, path, mode, {
+      includeRawHistory: false, signal: new AbortController().signal, checkpoint: async () => undefined,
+      checkDisk: async () => safeDiskTelemetry(), onExportOriginChecksum: value => { birth = value; }
+    });
+    const entries = unzipSync(await readFile(path));
+    expect(Object.keys(entries).filter(key => /^(?:snapshots|action-evidence|operational|working|execution)\/|neural-ledger/.test(key))).toEqual([]);
+    for (const [key, bytes] of Object.entries(entries)) for (const marker of [chat, argument, output]) {
+      expect(Buffer.from(bytes).includes(marker), key).toBe(false);
+    }
+    expect(JSON.parse(strFromU8(entries["manifest.json"]!)).conversationProjection).toEqual({
+      historyIncluded: false, omittedLedgerRows: 3, omittedPendingReplayJobs: 1
+    });
+    const imported = await repository.importBundle(path);
+    expect(imported.originChecksum).toBe(birth);
+    expect((await repository.conversationPage(imported.id)).entries).toEqual([]);
+    expect(await repository.listSnapshots(imported.id)).toEqual([]);
+    expect(await readFile(join(engine, "brain.json"))).toEqual(original);
+    expect(await repository.conversationPage(brain.id)).toEqual(beforeHistory);
+    const full = join(temporaryRoot, "full.omni");
+    await repository.exportBundle(brain.id, full, mode);
+    const saved = unzipSync(await readFile(full));
+    expect(Object.keys(saved).some(key => key.startsWith("action-evidence/current/evidence/"))).toBe(true);
+    for (const marker of [chat, argument, output]) expect(Object.values(saved).some(bytes => Buffer.from(bytes).includes(marker))).toBe(true);
+  }, 15_000);
 
   it.each(["current", "private-archive", "referenced", "origin"] as const)(
     "round-trips saved chat, pending replay, workspace pages and cursors without sanitizing (%s)", async (mode) => {

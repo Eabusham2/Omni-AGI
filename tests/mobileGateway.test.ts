@@ -615,7 +615,7 @@ describe("mobile companion gateway", () => {
     const inspectedMaps: WholeBrainInspectionQuery[] = [];
     const snapshots: BrainSnapshotSummary[] = [];
     const restores: string[] = [];
-    const exports: BrainExportMode[] = [];
+    const exports: { mode: BrainExportMode; includeRawHistory: boolean }[] = [];
     const imports: Buffer[] = [];
     const builds: unknown[] = [];
     const buildMaterials: Buffer[] = [];
@@ -754,9 +754,9 @@ describe("mobile companion gateway", () => {
         },
         remove: async () => true
       },
-      { export: async (id, path, mode) => {
+      { export: async (id, path, mode, _signal, includeRawHistory) => {
         expect(id).toBe("brain-1");
-        exports.push(mode);
+        exports.push({ mode, includeRawHistory });
         await writeFile(path, Buffer.from("synthetic portable fixture\n"), { flag: "wx" });
       }, import: async path => {
         imports.push(await readFile(path));
@@ -945,15 +945,22 @@ describe("mobile companion gateway", () => {
     expect((await backup({ mode: "private-archive", confirmed: false })).status).toBe(400);
     expect((await backup({ mode: "external" , confirmed: true })).status).toBe(400);
     expect((await backup({ mode: "referenced", confirmed: true })).status).toBe(400);
+    expect((await backup({ mode: "current", confirmed: false, includeRawHistory: false })).status).toBe(400);
+    expect((await backup({ mode: "current", confirmed: true, includeRawHistory: false, extra: true })).status).toBe(400);
+    for (const includeRawHistory of [null, 0, "false", [], {}]) {
+      expect((await backup({ mode: "current", confirmed: true, includeRawHistory })).status).toBe(400);
+    }
     expect(exports).toEqual([]);
-    for (const mode of ["current", "origin", "private-archive"]) {
-      const exported = await backup({ mode, confirmed: true });
+    for (const mode of ["current", "origin", "private-archive"]) for (const includeRawHistory of [undefined, true, false]) {
+      const exported = await backup({ mode, confirmed: true, includeRawHistory });
       expect(exported.status).toBe(200);
+      expect(exported.headers.get("x-omni-include-raw-history")).toBe(includeRawHistory === false ? "false" : "true");
+      expect(exports.at(-1)).toEqual({ mode, includeRawHistory: includeRawHistory !== false });
       expect(exported.headers.get("content-disposition")).toContain(".omni");
       expect(await exported.text()).toBe("synthetic portable fixture\n");
       await expect.poll(async () => (await readdir(root)).filter(name => name.startsWith(".mobile-export-"))).toEqual([]);
     }
-    expect(exports).toEqual(["current", "origin", "private-archive"]);
+    expect(exports).toHaveLength(9);
     const restoreBackup = (name: string, confirmed: boolean) => fetchStage("import backup", `${base}/v1/brain-import`, {
       method: "POST", headers: { ...authorization, "content-type": "application/octet-stream", "x-omni-filename": name,
         "x-omni-confirm-import": confirmed ? "yes" : "no" }, body: "actual uploaded backup"

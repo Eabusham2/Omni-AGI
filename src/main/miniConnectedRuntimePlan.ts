@@ -18,6 +18,8 @@ import { decodeMiniRegionalCudaProjectionCohort, selectMiniRegionalCudaProjectio
 import { calculateDiskSpaceReport } from "./diskSpace";
 import { checkedMiniExpertInventory, checkedMiniNapControlNames } from "./miniExpertGrowth";
 import { checkedMiniConnectedBestWork } from "./miniConnectedBestWork";
+import { withoutNativeHistory } from "./exportHistory";
+import { keepMiniConnectedExportMember, rebindMiniConnectedExportRoot, writeEmptyMiniConnectedExportStore } from "./miniConnectedExportHistory";
 import { checkedMiniConnectedReplayEvidence } from "./miniConnectedReplayScope";
 import { selectedMiniConnectedCapsuleFiles, selectedMiniConnectedDiagnosticFiles } from "./miniConnectedHistoricalExecution";
 import { MINI_CONNECTED_EXPERT_GROWTH_FIELD, checkedMiniConnectedExpertGrowth, type MiniConnectedExpertGrowth } from "./miniConnectedExpertGrowthState";
@@ -528,7 +530,7 @@ async function requireRetainedSqlite(files: JournalFiles, prefix: string): Promi
   }
 }
 
-async function retainedTree(files: JournalFiles, prefix: string, region: Region, refuseExecution = false): Promise<number> {
+async function retainedTreeSeal(files: JournalFiles, prefix: string, region: Region, refuseExecution = false) {
   // Same pre-order framing as the engine; SQLite and origins are covered too.
   const total = createHash("sha256").update("omni-mini-connected-source-tree-1\0");
   const limit = plus(times(region.fileCount, 2), 1024);
@@ -552,7 +554,12 @@ async function retainedTree(files: JournalFiles, prefix: string, region: Region,
     }
   };
   await visit("");
-  if (recognized !== region.fileCount || total.digest("hex") !== region.closureSha256) {
+  return { fileCount: recognized, closureSha256: total.digest("hex"), retainedBytes };
+}
+
+async function retainedTree(files: JournalFiles, prefix: string, region: Region, refuseExecution = false): Promise<number> {
+  const { fileCount, closureSha256, retainedBytes } = await retainedTreeSeal(files, prefix, region, refuseExecution);
+  if (fileCount !== region.fileCount || closureSha256 !== region.closureSha256) {
     throw new Error("Connected Mini retained source closure checksum does not match its original file seal.");
   }
   return retainedBytes;
@@ -1555,6 +1562,16 @@ export async function stageSavedMiniConnectedBirthCheckpoint(brainDirectory: str
   return stageMiniConnectedCheckpoint(brainDirectory, brainId, destination, options, BIRTH_ROOT_FILE);
 }
 
+/** Authenticate the original selection exactly as for a complete copy. No
+ * raw conversation image, temporary context or paused turn is copied. */
+export async function stageHistoryFreeMiniConnectedExport(brainDirectory: string, brainId: string, destination: string,
+  scope: "current" | "origin", expectedRootSha256: string, options: StageCheckpointOptions, pause?: MiniConnectedPausedSelection) {
+  if (!sha(expectedRootSha256) || pause && scope !== "current")
+    throw new Error("Connected Mini export needs its exact original Root selection.");
+  return stageMiniConnectedCheckpoint(brainDirectory, brainId, destination, options,
+    scope === "origin" ? BIRTH_ROOT_FILE : ROOT_FILE, undefined, pause, expectedRootSha256);
+}
+
 /** Privately stage the committed source of one exactly reviewed native agent fork.
  * The paused selector proves the original scope; the child starts its own
  * invocation. Nothing in the parent execution directory is carried over. */
@@ -1583,11 +1600,13 @@ export async function stageSavedMiniConnectedPausedRecovery(brainDirectory: stri
 
 async function stageMiniConnectedCheckpoint(brainDirectory: string, brainId: string, destination: string,
   options: StageCheckpointOptions, rootFile: SelectedRootFile, agentFork?: MiniConnectedPausedSelection,
-  pausedRecovery?: MiniConnectedPausedSelection): Promise<StagedSavedMiniConnectedCheckpoint> {
+  pausedRecovery?: MiniConnectedPausedSelection, historyFreeSource?: string): Promise<StagedSavedMiniConnectedCheckpoint> {
   const tracked = new Map<string, number>();
   const review = await inspectSavedMiniConnectedFiles(brainDirectory, brainId, options, tracked, rootFile,
     !agentFork && options.includeLearnedSelection, undefined, agentFork, pausedRecovery);
   const { files, selected, root, forkRoot } = review;
+  if (historyFreeSource && selected.sha256 !== historyFreeSource)
+    throw new Error("Connected Mini export selected another saved Root before history projection.");
   if (agentFork && (!forkRoot || [...tracked.keys()].some(path => path.split("/").includes(".execution"))))
     throw new Error("Connected Mini agent Fork cannot carry the parent execution capsule.");
   const requested = resolve(destination), parent = await realpath(dirname(requested)), target = join(parent, brainId);
@@ -1611,7 +1630,8 @@ async function stageMiniConnectedCheckpoint(brainDirectory: string, brainId: str
         throw new Error("Connected Mini recovery stage lost its original unpublished owner.");
       }
     };
-    const paths = [...tracked.keys()].filter(path => path !== rootFile).sort().concat(rootFile);
+    const paths = historyFreeSource ? [...tracked.keys()].filter(keepMiniConnectedExportMember) :
+      [...tracked.keys()].filter(path => path !== rootFile).sort().concat(rootFile);
     for (const relative of paths) {
       await options.checkDisk?.(stagedBytes(relative));
       await requireTarget();
@@ -1647,6 +1667,17 @@ async function stageMiniConnectedCheckpoint(brainDirectory: string, brainId: str
         } finally { await output.close(); }
       });
     }
+    if (historyFreeSource) {
+      const projected = await writeHistoryFreeMiniSelection(review, tracked, target, requireTarget, options);
+      const inventory = new Map<string, number>();
+      const reopened = await inspectSavedMiniConnectedFiles(target, brainId, options, inventory);
+      if (reopened.selected.sha256 !== projected.rootSha256 || reopened.descriptor.sha256 !== projected.architectureSha256)
+        throw new Error("Connected Mini export did not reopen its projected graph.");
+      await requireReboundFileUnion(reopened.files, undefined, inventory, created.dev);
+      await files.current();
+      await requireTarget();
+      return miniConnectedCheckpointProof(reopened.selected, reopened.descriptor);
+    }
     if (forkRoot) {
       const inventory = new Map<string, number>();
       const reopened = await inspectSavedMiniConnectedFiles(target, brainId, options, inventory, ROOT_FILE, options.includeLearnedSelection);
@@ -1679,6 +1710,69 @@ async function stageMiniConnectedCheckpoint(brainDirectory: string, brainId: str
     if (current?.isDirectory() && current.ino === created.ino && current.dev === created.dev) await rm(target, { recursive: true, force: true });
     throw error;
   }
+}
+
+/** The original file witness remains pinned until the projected copy reopens.
+ * Re-seal each immutable retained tree first, then the descriptor, then its
+ * bank header and finally the outer Root. Learned stream bytes never change. */
+async function writeHistoryFreeMiniSelection(review: Awaited<ReturnType<typeof inspectSavedMiniConnectedFiles>>,
+  tracked: ReadonlyMap<string, number>, target: string, requireTarget: () => Promise<void>, options: StageCheckpointOptions) {
+  const { files, descriptor, selected, applicationState, bank } = review;
+  const output = async (relative: string, bytes: number) => {
+    await options.checkDisk?.(bytes);
+    await requireTarget();
+    const path = join(target, ...relative.split("/"));
+    await mkdir(dirname(path), { mode: 0o700, recursive: true });
+    if (await realpath(dirname(path)) !== dirname(path)) throw new Error("Connected Mini export has an unsafe staging path.");
+    return path;
+  };
+  const write = async (relative: string, bytes: Buffer) => {
+    const file = await open(await output(relative, bytes.length), "wx", 0o600);
+    try { await writeReturnChunk(file, bytes, 0, options.signal); await file.sync(); }
+    finally { await file.close(); }
+    return digest(bytes);
+  };
+  const empty = async (relative: string, role: "conversation" | "working", owner: string) =>
+    writeEmptyMiniConnectedExportStore(await output(relative, 2 * WINDOW), role, owner);
+  const { sha256: originalArchitecture, ...body } = structuredClone(descriptor.wire);
+  const parents = new Map<string, string>();
+  for (const region of body.regions) {
+    const prefix = STAGE + "/" + region.path;
+    const project = async (directory: string, expected: string) => {
+      const metadata = await files.text(directory + "/brain.json");
+      if (metadata.sha256 !== expected) throw new Error("Connected Mini export lost a retained Mini Root.");
+      const hash = await write(directory + "/brain.json", withoutNativeHistory(Buffer.from(metadata.raw)));
+      if (tracked.has(directory + "/conversation.sqlite3")) await empty(directory + "/conversation.sqlite3", "conversation", region.sourceId);
+      if (tracked.has(directory + "/state/working-memory.sqlite3")) await empty(directory + "/state/working-memory.sqlite3", "working", region.sourceId);
+      return hash;
+    };
+    const original = region.rootSha256;
+    region.rootSha256 = await project(prefix, original);
+    parents.set(original, region.rootSha256);
+    if (region.originRootSha256) region.originRootSha256 = await project(prefix + "/origin", region.originRootSha256);
+    const closure = await retainedTreeSeal(new JournalFiles(target, target, options), prefix, region);
+    region.fileCount = closure.fileCount;
+    region.closureSha256 = closure.closureSha256;
+  }
+  const architectureSha256 = digest(canonicalBasicData(body));
+  await write(STAGE_MANIFEST, Buffer.from(canonicalBasicData({ ...body, sha256: architectureSha256 })));
+  const bankPath = "engine/" + bank.path;
+  const bankSha256 = await transferLearnedMember(files, bankPath, await output(bankPath, bank.bytes), bank.bytes,
+    Buffer.alloc(WINDOW), bank.sha256, { before: originalArchitecture, after: architectureSha256 });
+  const next = rebindMiniConnectedExportRoot(json(selected.raw), parents, architectureSha256, bankSha256);
+  if (applicationState) {
+    const roles = structuredClone(applicationState);
+    for (const role of ["conversation", "working"] as const) {
+      const relative = "engine/" + roles[role].path;
+      await empty(relative, role, descriptor.graphId);
+      const stage = new JournalFiles(target, target, options);
+      roles[role] = await stage.read(relative, async (file, bytes) =>
+        ({ path: roles[role].path, bytes, sha256: await stage.hash(file, 0, bytes) }));
+    }
+    next.applicationState = roles;
+  }
+  const rootSha256 = await write(ROOT_FILE, Buffer.from(canonicalBasicData(next)));
+  return { rootSha256, architectureSha256 };
 }
 
 export interface MiniConnectedLearnedReturnSelection {

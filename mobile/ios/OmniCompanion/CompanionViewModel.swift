@@ -127,6 +127,13 @@ final class CompanionViewModel: ObservableObject {
     @Published private(set) var buildError: String?
     @Published private(set) var buildMaterials: [MobileBuildMaterial] = []
     @Published private(set) var isPreparingBuildFiles = false
+    @Published var includeRawHistory = true {
+        didSet {
+            guard includeRawHistory != oldValue else { return }
+            if exportedArchive != nil { status = "History selection changed. Export again to save or share a new backup." }
+            clearBackupExport()
+        }
+    }
     @Published private(set) var exportedArchive: MobileBackupArtifact?
     @Published private(set) var isAttaching = false
     @Published private(set) var isStopping = false
@@ -349,6 +356,7 @@ final class CompanionViewModel: ObservableObject {
         activeLearningTask?.cancel()
         activeLearningTask = nil
         clearBackupExport()
+        includeRawHistory = true
         if usesPersistentPairing { KeychainStore.delete(account: Keys.token) }
         defaults.removeObject(forKey: Keys.brainID)
         defaults.removeObject(forKey: Keys.deviceID)
@@ -991,8 +999,9 @@ final class CompanionViewModel: ObservableObject {
         }
     }
 
-    func exportBackup(mode: MobileBackupMode) {
-        guard !isCopyingArchive, !isChatting, !isLearning, let client, let brain = selectedBrain,
+    func exportBackup(_ selection: MobileBackupSelection) {
+        guard selection.includeRawHistory == includeRawHistory,
+              !isCopyingArchive, !isChatting, !isLearning, let client, let brain = selectedBrain,
               brain.readiness == "ready" else { return }
         let revision = sessionRevision, requestID = UUID()
         clearBackupExport()
@@ -1006,10 +1015,10 @@ final class CompanionViewModel: ObservableObject {
                 }
             }
             do {
-                let file = try await client.exportBackup(brainID: brain.id, mode: mode)
+                let file = try await client.exportBackup(brainID: brain.id, selection: selection)
                 guard revision == sessionRevision, backupExportTask?.id == requestID, selectedBrainID == brain.id else { return }
-                guard file.brainID == brain.id, file.mode == mode else {
-                    throw GatewayError(status: nil, message: "Studio returned a backup for another brain or mode.")
+                guard file.brainID == brain.id, file.selection == selection else {
+                    throw GatewayError(status: nil, message: "Studio returned a backup for another brain or export choice.")
                 }
                 exportedArchive = file
                 status = "Backup is ready to share or save."

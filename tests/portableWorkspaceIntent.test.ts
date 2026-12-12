@@ -26,11 +26,12 @@ describe("portable creation intent boundary", () => {
     const withVerifiedRuntime = vi.fn(async (_version: string, _hooks: unknown, use: (selection: {
       runtimeDirectory: string; verifiedRuntime: typeof verifiedRuntime;
     }) => Promise<typeof result>) => use({ runtimeDirectory: "/main-private/verified", verifiedRuntime }));
-    await expect(createPortableWorkspaceFromIntent({ ...host, withVerifiedRuntime }, { ...request, updateVersion: "2.1.0" })).resolves.toEqual(result);
+    await expect(createPortableWorkspaceFromIntent({ ...host, withVerifiedRuntime }, { ...request, updateVersion: "2.1.0", includeRawHistory: false })).resolves.toEqual(result);
+    expect(host.confirm).toHaveBeenCalledWith("Fixture", "2.1.0", false);
     expect(host.chooseRuntime).not.toHaveBeenCalled();
     expect(withVerifiedRuntime).toHaveBeenCalledWith("2.1.0", session.hooks, expect.any(Function));
     expect(host.portable.create).toHaveBeenCalledWith({ ...request, runtimeDirectory: "/main-private/verified", verifiedRuntime,
-      destination: "/host-chosen/output" }, session.hooks);
+      destination: "/host-chosen/output" }, { ...session.hooks, includeRawHistory: false });
   });
 
   it("does not extract an update if the destination picker is cancelled", async () => {
@@ -44,10 +45,20 @@ describe("portable creation intent boundary", () => {
   it("takes exact paths only from host choices and completes the tracked storage receipt", async () => {
     const { host, session, result } = fixture();
     await expect(createPortableWorkspaceFromIntent(host, request)).resolves.toEqual(result);
+    expect(host.confirm).toHaveBeenCalledWith("Fixture", undefined, true);
     expect(host.portable.create).toHaveBeenCalledWith({ ...request,
-      runtimeDirectory: "/host-chosen/windows-runtime", destination: "/host-chosen/output" }, session.hooks);
+      runtimeDirectory: "/host-chosen/windows-runtime", destination: "/host-chosen/output" }, { ...session.hooks, includeRawHistory: true });
     expect(host.session).toHaveBeenCalledWith(request.requestId, request.brainId);
     expect(session.current().state).toBe("complete"); expect(host.finish).toHaveBeenCalledWith(request.requestId);
+  });
+  it("rejects malformed raw history choices before looking up the brain or showing any dialogs", async () => {
+    const { host } = fixture();
+    for (const includeRawHistory of [null, "false", 0, 1, [], {}]) {
+      await expect(createPortableWorkspaceFromIntent(host, { ...request, includeRawHistory })).rejects.toThrow(/history/i);
+    }
+    expect(host.brain).not.toHaveBeenCalled();
+    expect(host.confirm).not.toHaveBeenCalled();
+    expect(host.session).not.toHaveBeenCalled();
   });
   it("rejects renderer paths/credential storage and creates no job when a dialog is cancelled", async () => {
     const { host } = fixture();

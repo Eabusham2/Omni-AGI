@@ -73,6 +73,8 @@ const isMode = (value: unknown): value is MiniConnectedOmniMode => value === "cu
 export interface MiniConnectedOmniRecoveryPoint { id: string; brainId: string }
 
 export interface MiniConnectedOmniArchiveOptions extends StreamingZipOperationOptions, WholeBrainCatalogReadOptions {
+  /** The repository has already projected and verified the staged native and host copies. */
+  includeRawHistory?: boolean;
   storeReference?(sourcePath: string, receipt: Receipt): Promise<void>;
 }
 
@@ -638,7 +640,13 @@ export async function writeMiniConnectedOmniArchive(destination: string, source:
   if (mode === "origin-portable" && source.learningWorkspaceDirectory !== undefined)
     throw new Error("Connected Mini origin-only .omni cannot carry a later learning workspace.");
   if (mode !== "private-archive" && source.recoveryPointsDirectory !== undefined) throw new Error("Connected Mini Recovery Points require a private archive.");
-  const modelCard = mode === "origin-portable" ? ORIGIN_MODEL_CARD : mode === "private-archive" ? PRIVATE_MODEL_CARD :
+  if (options.includeRawHistory === false && (source.recoveryPointsDirectory || source.learningWorkspaceDirectory))
+    throw new Error("A history-free Connected Mini export cannot include a private workspace or Recovery Points.");
+  const modelCard = options.includeRawHistory === false ? Buffer.from(
+    "# Connected Mini native archive\n\nRaw chat logs, completed-action arguments and outputs, paused turns and Recovery Points were omitted. " +
+    (mode === "referenced-local" ? "Native tensor bytes require the original local content store. " : "") +
+    "Learned state and source metadata may still contain private information. Keep it private.\n") :
+    mode === "origin-portable" ? ORIGIN_MODEL_CARD : mode === "private-archive" ? PRIVATE_MODEL_CARD :
     mode === "referenced-local" ? REFERENCED_MODEL_CARD : MODEL_CARD;
   const add = async (name: string, file: Witness) => {
     payloadName(name, brain.id, mode);

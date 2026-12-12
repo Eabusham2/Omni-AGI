@@ -1042,22 +1042,26 @@ final class GatewayClient: CompanionGateway, MobileLiveObservationGateway, Mobil
         return data
     }
 
-    func exportBackup(brainID: String, mode: MobileBackupMode) async throws -> MobileBackupArtifact {
+    func exportBackup(brainID: String, selection: MobileBackupSelection) async throws -> MobileBackupArtifact {
         var request = try makeRequest(path: "/v1/brains/\(Self.path(brainID))/export", method: "POST", authorized: true)
         request.timeoutInterval = TimeInterval(Int32.max)
         request.setValue("application/json", forHTTPHeaderField: "content-type")
-        request.httpBody = try JSONSerialization.data(withJSONObject: ["mode": mode.rawValue, "confirmed": true])
+        request.httpBody = try JSONSerialization.data(withJSONObject: selection.payload)
         let (download, response) = try await session.download(for: request)
         defer { try? FileManager.default.removeItem(at: download) }
         try Self.ensureSuccess(response: response, data: nil)
         try Task.checkCancellation()
+        guard let http = response as? HTTPURLResponse,
+              selection.acceptsHistoryHeader(http.value(forHTTPHeaderField: "x-omni-include-raw-history")) else {
+            throw GatewayError(status: nil, message: "Studio did not confirm the selected history option. Update Studio and try again.")
+        }
         let attributes = try FileManager.default.attributesOfItem(atPath: download.path)
         let bytes = (attributes[.size] as? NSNumber)?.int64Value
         guard let bytes, bytes > 0, bytes == response.expectedContentLength else {
             throw GatewayError(status: nil, message: "Studio did not send the full backup.")
         }
         return try MobileBackupArtifact(download: download, suggestedFilename: response.suggestedFilename,
-            brainID: brainID, mode: mode)
+            brainID: brainID, selection: selection)
     }
 
     func importBackup(fileURL: URL) async throws -> String {

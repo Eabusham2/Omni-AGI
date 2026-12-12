@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
+import { BRAIN_EXPORT_DISCLOSURE, BRAIN_EXPORT_HISTORY_LABEL } from "../../shared/brainExportDisclosure";
 import type { DesktopUpdatesApi, DesktopUpdateState } from "../../shared/desktopUpdates";
 import type { BrainSummary } from "../../shared/types";
 import { checkedPortablePresentation, type PortableDestinationReview, type PortablePresentationSettings,
@@ -16,6 +17,8 @@ export function PortableWorkspaceControls({ api, desktopUpdates, summaries, pres
   onStatus?(status: PortableWorkspaceStatus): void;
 }) {
   const [selected, setSelected] = useState("");
+  const [includeRawHistory, setIncludeRawHistory] = useState(true);
+  const historyDisclosureId = useId();
   const [status, setStatus] = useState<PortableWorkspaceStatus>();
   const [update, setUpdate] = useState<{ owner: UpdateMonitor; state: DesktopUpdateState }>();
   const [review, setReview] = useState<PortableDestinationReview>();
@@ -48,7 +51,7 @@ export function PortableWorkspaceControls({ api, desktopUpdates, summaries, pres
   };
   const acceptStatus = (value: PortableWorkspaceStatus, current: () => boolean) => { if (current()) { setStatus(value); setReview(undefined); statusChanged.current?.(value); } };
   const creating = (updateVersion?: string) => perform(updateVersion ? "Creating updated portable copy…" : "Creating portable folder…", async current => {
-    const result = await api.create({ brainId: selected, requestId: crypto.randomUUID(), presentation: checkedPortablePresentation(presentation()),
+    const result = await api.create({ brainId: selected, requestId: crypto.randomUUID(), includeRawHistory, presentation: checkedPortablePresentation(presentation()),
       ...(updateVersion ? { updateVersion } : {}) });
     if (result && current()) onCreated(result);
   });
@@ -87,6 +90,12 @@ export function PortableWorkspaceControls({ api, desktopUpdates, summaries, pres
       <label>Instance<select value={selected} disabled={Boolean(busy)} onChange={event => setSelected(event.target.value)}>
         <option value="">Choose an instance</option>{summaries.map(brain => <option key={brain.id} value={brain.id}>{brain.name}</option>)}
       </select></label>
+      <label>
+        <input type="checkbox" checked={includeRawHistory} disabled={Boolean(busy)} aria-describedby={historyDisclosureId}
+          onChange={event => setIncludeRawHistory(event.target.checked)} />
+        {BRAIN_EXPORT_HISTORY_LABEL}
+      </label>
+      <p><small id={historyDisclosureId}>{BRAIN_EXPORT_DISCLOSURE}</small></p>
       <div className="portable-workspace__actions">
         <button type="button" className="button" disabled={createDisabled} onClick={() => void creating()}>Create portable folder</button>
         {updateVersion ? <button type="button" className="button button--primary" disabled={createDisabled}

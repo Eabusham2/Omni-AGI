@@ -22,6 +22,10 @@ export interface BrainStorageProgressUpdate {
 
 export interface BrainStorageOperationHooks {
   readonly signal: AbortSignal;
+  /** Only for user-requested .omni exports. Omission keeps full backup compatibility. */
+  readonly includeRawHistory?: boolean;
+  /** Bind a containing portable workspace to the exported, not the source, birth document. */
+  readonly onExportOriginChecksum?: (checksum: string) => void;
   checkpoint(update?: BrainStorageProgressUpdate): Promise<void>;
   checkDisk(path: string, operationWriteBytes: number): Promise<DiskSpaceTelemetry>;
   /** Main-owned fence for a reviewed fork's actual visibility write. */

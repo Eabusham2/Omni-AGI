@@ -63,7 +63,7 @@ function updateControls() {
   const voiceActive = voice.isActive();
   byId("brains").disabled = locked || queue.length > 0;
   byId("refresh").disabled = locked;
-  for (const id of ["send", "resume", "load", "unload", "export", "backup-mode"])
+  for (const id of ["send", "resume", "load", "unload", "export", "backup-mode", "backup-history"])
     byId(id).disabled = locked || !control("brains");
   if (queue.length || voiceActive) byId("send").disabled = true;
   if (voiceActive) byId("resume").disabled = true;
@@ -125,6 +125,7 @@ function disconnect() {
   byId("best-work").hidden = true;
   byId("steer").reset();
   byId("backup-mode").value = "current";
+  byId("backup-history").checked = true;
   byId("message").value = "";
   resetBrainPanels();
   byId("workspace").hidden = true;
@@ -1814,17 +1815,26 @@ submit("import", () => operation(async () => {
 }));
 click("export", () => operation(async () => {
   const mode = control("backup-mode"), id = control("brains"), generation = revision;
+  const includeRawHistory = byId("backup-history").checked;
   const description = { current: "current backup", origin: "original backup", "private-archive": "private archive with Recovery Points" }[mode];
   if (!description || !id) return;
   const name = `omni-${mode}.omni`;
   const supportsStreaming = typeof window.showSaveFilePicker === "function";
-  if (!window.confirm(`Download the selected brain’s ${description}? It may contain private conversations and learning material.`)) return;
+  const history = includeRawHistory ? "Includes raw chat history, action arguments and outputs."
+    : "Excludes raw chat history, action arguments and outputs, including recovery copies.";
+  if (!window.confirm(`Download the selected brain’s ${description}? ${history} The backup keeps learned memory and may contain private data. The original stays unchanged.`)) return;
   const file = supportsStreaming ? await window.showSaveFilePicker({
     suggestedName: name, types: [{ description: "Omni brain backup", accept: { "application/octet-stream": [".omni"] } }]
   }) : undefined;
   const current = () => generation === revision && control("brains") === id;
   if (!current()) return;
-  const response = await call(brainPath(id) + "/export", { method: "POST", json: { mode, confirmed: true } });
+  // Older hosts only support full backups. Never retry an opt-out as a full backup.
+  const response = await call(brainPath(id) + "/export", { method: "POST",
+    json: { mode, confirmed: true, ...(includeRawHistory ? {} : { includeRawHistory }) } });
+  if ((response.headers.get("x-omni-include-raw-history") ?? "true") !== String(includeRawHistory)) {
+    await response.body?.cancel();
+    throw new Error("Studio did not confirm the selected history option. Update Studio and try again.");
+  }
   const size = Number(response.headers.get("content-length"));
   if (!Number.isSafeInteger(size) || size < 1 || !response.body || response.headers.get("content-type") !== "application/octet-stream") {
     await response.body?.cancel();

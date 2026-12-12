@@ -537,7 +537,12 @@ private actor FakeGateway: CompanionGateway {
         return MobileTaskFile(id: "staged-\(attachments.count)", displayName: fileName, bytes: bytes.count, sha256: "")
     }
     func removeTaskFile(brainID: String, fileID: String) throws { throw unexpected() }
-    func exportBackup(brainID: String, mode: MobileBackupMode) throws -> MobileBackupArtifact { throw unexpected() }
+    func exportBackup(brainID: String, selection: MobileBackupSelection) throws -> MobileBackupArtifact {
+        let download = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: download) }
+        try Data([1]).write(to: download)
+        return try MobileBackupArtifact(download: download, suggestedFilename: "fixture.omni", brainID: brainID, selection: selection)
+    }
     func importBackup(fileURL: URL) throws -> String { throw unexpected() }
     func buildOnHost(name: String, architecture: String, miniBpw: String?, personalized: Bool, selectionIDs: [String]) throws -> String { throw unexpected() }
     func stageBuildMaterial(fileURL: URL) throws -> MobileBuildMaterial { throw unexpected() }
@@ -852,6 +857,23 @@ struct CompanionContractChecks {
     }
 
     static func main() async throws {
+        let backups = model(FakeGateway())
+        try await ready(backups)
+        let full = MobileBackupSelection(mode: .current, includeRawHistory: true)
+        try check(backups.includeRawHistory, "A new backup no longer includes history by default")
+        backups.exportBackup(full)
+        try await wait { !backups.isCopyingArchive }
+        try check(backups.exportedArchive?.selection == full, "The full backup was not ready to share")
+        let readyStatus = backups.status
+        backups.includeRawHistory = false
+        try check(backups.exportedArchive == nil && backups.status != readyStatus, "A stale full backup was still offered for sharing")
+        backups.exportBackup(full)
+        try check(!backups.isCopyingArchive, "An outdated confirmation started a full backup")
+        let filtered = MobileBackupSelection(mode: .privateArchive, includeRawHistory: false)
+        backups.exportBackup(filtered)
+        try await wait { !backups.isCopyingArchive }
+        try check(backups.exportedArchive?.selection == filtered, "The approved history choice did not reach the new backup")
+        mark("Changing raw-history inclusion retires a previously shareable backup and blocks stale confirmation")
         try resourceSettingsCapability()
         mark("RAM & context keeps legacy payloads and sends and verifies only the exact changed preference")
         try await resourceSettingsReviewOwnership()

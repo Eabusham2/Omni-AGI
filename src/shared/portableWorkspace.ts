@@ -21,7 +21,7 @@ export interface PortableWorkspaceManifest {
   reservation: { policy: "destination-local-planner"; requestedPoolBytes: number; mode: "auto" | "manual"; shippedPaddingBytes: 0 };
   savedContent: "unsanitized-private-archive";
 }
-export interface PortableWorkspaceCreateRequest { brainId: string; requestId: string; presentation: PortablePresentationSettings; updateVersion?: string }
+export interface PortableWorkspaceCreateRequest { brainId: string; requestId: string; presentation: PortablePresentationSettings; updateVersion?: string; includeRawHistory?: boolean }
 export interface PortableWorkspaceCreateResult { destination: string; workspaceId: string; brainId: string; files: number; bytes: number; destinationReviewRequired: true }
 export interface PortableWorkspaceStatus {
   portable: boolean;

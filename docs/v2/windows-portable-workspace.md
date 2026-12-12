@@ -9,15 +9,18 @@ This reference describes the selected-instance portable-folder contract.
 The existing Library flow can create a new Windows portable folder from a
 selected **Unloaded**, ready native instance and a main-process-selected clean
 Windows application directory. Trusted native dialogs select the runtime and
-new output directory. Renderer requests contain the instance/request identity
-and validated ordinary presentation settings, never arbitrary filesystem paths.
+new output directory. Renderer requests contain the instance/request identity,
+validated ordinary presentation settings and a history choice, never arbitrary
+filesystem paths.
 
 The result contains the selected EXE, its required Electron/resources/runtime
-files, a hash-bound workspace marker and manifest, and the existing full
-`private-archive` `.omni` export. It is not a weights-only export. The source
+files, a hash-bound workspace marker and manifest, and a `private-archive`
+`.omni` export. It is not a weights-only export. By default the source
 archive machinery carries the saved learned state, chat/history, working
 continuity, immutable origin, pending learning progress, source custody and
-supported host workspaces. The portable implementation reuses that archive
+supported host workspaces. Unchecking [raw history](portable-workspaces.md)
+excludes history and associated data from the copy. Its manifest records the
+exported archive's origin checksum. The portable implementation reuses that archive
 contract; the fixtures below do not independently prove every native archive
 clause. The archive remains unsanitized private data, not an anonymized share.
 
@@ -59,8 +62,8 @@ main-owned read scope permits only the preparation path to hydrate saved data
 while ordinary reads are held. Runtime admission/effects remain closed.
 
 For a fresh folder the existing importer prepares the selected archive in an
-isolated staging repository. With that empty target the original identity and
-immutable origin must remain exact; an unexpected importer rekey is rejected.
+isolated staging repository. With that empty target the selected identity and
+exported origin must remain exact; an unexpected importer rekey is rejected.
 Repository-wide content-addressed source blobs are preserved as well as the
 selected instance directory. An already-used relocated folder keeps its newer
 saved chats/state/progress. The preserved original cargo is a backup and is
@@ -126,7 +129,8 @@ identities; source runtime, source instance and retained cargo are not deleted.
 
 `window.omni.portable` exposes `create`, `prepare`, `status`,
 `reviewDestination` and `approveDestination`. The renderer create request is
-`{brainId, requestId, presentation}`; selected native paths stay main-owned.
+`{brainId, requestId, presentation, includeRawHistory?}`; the optional boolean
+defaults to true and is bound to the request receipt. Selected native paths stay main-owned.
 Status distinguishes preparation-required, preparing, review-required, ready
 and blocked. Review/approval bind the exact review ID/hash and current planner
 result. Existing storage-operation subscriptions/control methods serve both

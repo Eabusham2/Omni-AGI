@@ -157,7 +157,7 @@ interface MobileActions extends EventEmitter {
 }
 
 interface MobileArchives {
-  export(brainId: string, destination: string, mode: BrainExportMode, signal: AbortSignal): Promise<void>;
+  export(brainId: string, destination: string, mode: BrainExportMode, signal: AbortSignal, includeRawHistory: boolean): Promise<void>;
   import?(source: string, signal: AbortSignal): Promise<BrainDocument>;
   build?(request: { name: string; architecture: ArchitectureChoice; miniBpw?: MiniBpwPreset; personalized: boolean;
     selectionIds?: string[] }): Promise<BrainDocument>;
@@ -2233,11 +2233,12 @@ export class MobileGateway {
   private async downloadArchive(request: IncomingMessage, response: ServerResponse, brainId: string, deviceId: string): Promise<void> {
     if (!this.archives) throw new HttpError(404, "Mobile backup export is unavailable.");
     await this.requireReadyBrain(brainId);
-    const body = await readJson(request), { mode } = body;
+    const body = await readJson(request), { mode, includeRawHistory = true } = body;
     // Referenced backups are pinned to a durable file path on Studio. The
     // phone receives a copy of a short-lived export path, so it needs a
     // self-contained backup whose storage doesn't depend on that lease.
-    if (Object.keys(body).sort().join(",") !== "confirmed,mode" || body.confirmed !== true ||
+    if (Object.keys(body).some(key => !["confirmed", "mode", "includeRawHistory"].includes(key)) ||
+        body.confirmed !== true || typeof includeRawHistory !== "boolean" ||
         (mode !== "current" && mode !== "origin" && mode !== "private-archive"))
       throw new HttpError(400, "Confirm which portable brain backup to export.");
     const brain = await this.repository.get(brainId);
@@ -2252,7 +2253,7 @@ export class MobileGateway {
       controller.signal.throwIfAborted();
       area = await mkdtemp(join(this.repository.root, ".mobile-export-"));
       destination = join(area, "backup.omni");
-      await this.archives.export(brainId, destination, mode, controller.signal);
+      await this.archives.export(brainId, destination, mode, controller.signal, includeRawHistory);
       controller.signal.throwIfAborted();
       if (!this.devices.some(device => device.id === deviceId)) throw new HttpError(409, "The pairing was revoked.");
       const pinned = await lstat(destination);
@@ -2265,6 +2266,7 @@ export class MobileGateway {
           throw new Error("The exact backup changed before download.");
         const name = (brain.name.replace(/[^A-Za-z0-9._ -]/g, "_").trim().slice(0, 80) || "Omni") + ".omni";
         response.writeHead(200, { "content-type": "application/octet-stream", "content-length": actual.size,
+          "x-omni-include-raw-history": String(includeRawHistory),
           "cache-control": "no-store", "x-content-type-options": "nosniff",
           "content-disposition": `attachment; filename="${name}"` });
         await pipeline(handle.createReadStream({ autoClose: false }), response, { signal: controller.signal });

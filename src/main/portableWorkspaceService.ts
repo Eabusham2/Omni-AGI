@@ -4,6 +4,7 @@ import { link, lstat, mkdir, readdir, realpath, rm } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import type { BrainDocument, ToolRuntimePreferences, WorkingMemoryResourcePlan } from "../shared/types";
+import { checkedIncludeRawHistory } from "../shared/brainExportDisclosure";
 import { PORTABLE_MANIFEST, PORTABLE_MARKER, checkedPortablePresentation, checkedPortableSettings,
   type PortableDestinationApproval, type PortableDestinationReview, type PortableFile, type PortablePresentationSettings,
   type PortableWorkspaceCreateResult, type PortableWorkspaceManifest, type PortableWorkspaceSettings, type PortableWorkspaceStatus,
@@ -112,6 +113,7 @@ export class PortableWorkspaceService {
 
   async create(input: PortableWorkspaceChosenPaths, operation: BrainStorageOperationHooks): Promise<PortableWorkspaceCreateResult> {
     id(input.brainId); id(input.requestId); const presentation = checkedPortablePresentation(input.presentation);
+    const includeRawHistory = checkedIncludeRawHistory(operation.includeRawHistory);
     if (!isAbsolute(input.runtimeDirectory) || !isAbsolute(input.destination)) throw new Error("Portable source/destination must come from the main-process picker.");
     const selected = resolve(input.destination);
     // Use the reviewed real parent for the whole update transaction, never
@@ -120,10 +122,13 @@ export class PortableWorkspaceService {
     const requested = { ...input, presentation, runtimeDirectory: resolve(input.runtimeDirectory), destination };
     // A verified archive's release and digest bind this intent. Its temporary
     // extract path is disposable and may differ on recovery/retry.
-    const identity = requested.verifiedRuntime ? { ...requested, runtimeDirectory: undefined } : requested;
+    // Retain the legacy receipt digest for full copies only. A retry must never
+    // reuse a complete archive after the user opted out of raw history.
+    const identity = { ...requested, runtimeDirectory: requested.verifiedRuntime ? undefined : requested.runtimeDirectory,
+      includeRawHistory: includeRawHistory ? undefined : false };
     const sha = portableSha256(JSON.stringify(identity)), prior = this.creating.get(input.requestId);
     if (prior) { if (prior.sha !== sha) throw new Error("Portable request ID changed operands."); return prior.promise; }
-    const promise = this.createOwned(requested, sha, operation).finally(() => { if (this.creating.get(input.requestId)?.promise === promise) this.creating.delete(input.requestId); });
+    const promise = this.createOwned(requested, sha, { ...operation, includeRawHistory }).finally(() => { if (this.creating.get(input.requestId)?.promise === promise) this.creating.delete(input.requestId); });
     this.creating.set(input.requestId, { sha, promise }); return promise;
   }
   private async createOwned(input: PortableWorkspaceChosenPaths, requestSha256: string, operation: BrainStorageOperationHooks): Promise<PortableWorkspaceCreateResult> {
@@ -211,7 +216,14 @@ export class PortableWorkspaceService {
       matchesVerifiedRuntime(await this.readRuntime(runtimeDestination, io, platform), input.verifiedRuntime);
       const bundlePath = join(stage, "portable", "selected.omni");
       this.dependencies.assertUnloaded(input.brainId);
-      await this.dependencies.repository.exportBundle(input.brainId, bundlePath, "private-archive", operation, () => this.dependencies.assertUnloaded(input.brainId));
+      let originChecksum = operation.includeRawHistory ? brain.originChecksum : undefined;
+      await this.dependencies.repository.exportBundle(input.brainId, bundlePath, "private-archive", {
+        ...operation, onExportOriginChecksum: checksum => {
+          originChecksum = checksum;
+          operation.onExportOriginChecksum?.(checksum);
+        }
+      }, () => this.dependencies.assertUnloaded(input.brainId));
+      if (!originChecksum || !/^[a-f0-9]{64}$/.test(originChecksum)) throw new Error("Portable export has no valid saved origin checksum.");
       const bundle = await portableFile(stage, "portable/selected.omni", io); bytes += bundle.bytes;
       const settings = checkedPortableSettings({ version: 1, tools: this.dependencies.toolsPreferences(), presentation: input.presentation });
       const settingsFile = await portableWriteJson(join(stage, "portable", "settings.json"), settings, io, true); settingsFile.path = "portable/settings.json"; bytes += settingsFile.bytes;
@@ -223,7 +235,7 @@ export class PortableWorkspaceService {
       }
       const manifest: PortableWorkspaceManifest = { format: "omni-portable-workspace", version: 1, id: workspaceId, createdAt: new Date().toISOString(),
         runtime: { platform, architecture: runtime.architecture, workerArchitecture: runtime.workerArchitecture, executable: workspaceExecutable(runtime), files },
-        selected: { brainId: brain.id, name: brain.name, originChecksum: brain.originChecksum, bundle }, settings: settingsFile, ...(themePackage ? { themePackage } : {}),
+        selected: { brainId: brain.id, name: brain.name, originChecksum, bundle }, settings: settingsFile, ...(themePackage ? { themePackage } : {}),
         authority: "destination-review-required", reservation: { policy: "destination-local-planner", requestedPoolBytes: brain.config.storagePoolBytes, mode: brain.config.storagePoolMode, shippedPaddingBytes: 0 }, savedContent: "unsanitized-private-archive" };
       const manifestFile = await portableWriteJson(join(stage, PORTABLE_MANIFEST), manifest, io, true);
       const markerFile = await portableWriteJson(join(stage, PORTABLE_MARKER), { format: "omni-portable-launcher", version: 1, id: workspaceId, manifest: PORTABLE_MANIFEST, manifestSha256: manifestFile.sha256 }, io, true);

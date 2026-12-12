@@ -1241,14 +1241,30 @@ enum MobileBackupMode: String, Sendable {
     case privateArchive = "private-archive"
 }
 
+struct MobileBackupSelection: Equatable, Sendable {
+    let mode: MobileBackupMode
+    let includeRawHistory: Bool
+
+    var payload: [String: Any] {
+        var fields: [String: Any] = ["mode": mode.rawValue, "confirmed": true]
+        // Older Studio versions only support the original full backup request.
+        if !includeRawHistory { fields["includeRawHistory"] = false }
+        return fields
+    }
+
+    func acceptsHistoryHeader(_ value: String?) -> Bool {
+        (value ?? "true") == String(includeRawHistory)
+    }
+}
+
 /// Owns only the companion's private temporary copy, never a saved user document.
 final class MobileBackupArtifact: Sendable {
     let brainID: String
-    let mode: MobileBackupMode
+    let selection: MobileBackupSelection
     let fileURL: URL
     private let directory: URL
 
-    init(download: URL, suggestedFilename: String?, brainID: String, mode: MobileBackupMode) throws {
+    init(download: URL, suggestedFilename: String?, brainID: String, selection: MobileBackupSelection) throws {
         let files = FileManager.default
         let area = files.temporaryDirectory.appendingPathComponent("omni-backup-\(UUID().uuidString)", isDirectory: true)
         let suggested = URL(fileURLWithPath: suggestedFilename ?? "Backup.omni").lastPathComponent
@@ -1257,7 +1273,7 @@ final class MobileBackupArtifact: Sendable {
         do { try files.moveItem(at: download, to: target) }
         catch { try? files.removeItem(at: area); throw error }
         self.brainID = brainID
-        self.mode = mode
+        self.selection = selection
         fileURL = target
         directory = area
     }
@@ -1309,7 +1325,7 @@ protocol CompanionGateway: Sendable {
     func uploadTaskFile(brainID: String, fileURL: URL, fileName: String, mimeType: String,
         onProgress: @escaping @Sendable (Int64, Int64) -> Void) async throws -> MobileTaskFile
     func removeTaskFile(brainID: String, fileID: String) async throws
-    func exportBackup(brainID: String, mode: MobileBackupMode) async throws -> MobileBackupArtifact
+    func exportBackup(brainID: String, selection: MobileBackupSelection) async throws -> MobileBackupArtifact
     func importBackup(fileURL: URL) async throws -> String
     func buildOnHost(name: String, architecture: String, miniBpw: String?, personalized: Bool, selectionIDs: [String]) async throws -> String
     func stageBuildMaterial(fileURL: URL) async throws -> MobileBuildMaterial

@@ -54,7 +54,7 @@ class MainActivity : Activity() {
     private val executor: ExecutorService = Executors.newCachedThreadPool()
     private val main = Handler(Looper.getMainLooper())
     private data class QueuedMessage(val brainId: String, val text: String)
-    private data class PendingBackup(val gateway: OmniGatewayClient, val brainId: String, val mode: MobileBackupMode)
+    private data class PendingBackup(val gateway: OmniGatewayClient, val brainId: String, val selection: MobileBackupSelection)
     private data class GalleryOwner(val gateway: OmniGatewayClient, val brainId: String, val epoch: Long)
     private data class PendingGallerySave(val owner: GalleryOwner, val file: File, val bytes: Long)
     private var pendingGallerySave: PendingGallerySave? = null
@@ -2919,10 +2919,29 @@ class MainActivity : Activity() {
         val brain = selectedBrain?.takeIf { it.readiness == "ready" } ?: return
         if (copyingBackup || chatActive || learningActive) return
         val modes = MobileBackupMode.entries
-        android.app.AlertDialog.Builder(this).setTitle("Export private saved content?")
-            .setItems(modes.map { it.label }.toTypedArray()) { _, option ->
-                if (client !== gateway || selectedBrain?.id != brain.id || copyingBackup || chatActive || learningActive) return@setItems
-                pendingBackup = PendingBackup(gateway, brain.id, modes[option])
+        val backupType = Spinner(this).apply {
+            contentDescription = "Backup type"
+            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, modes.map { it.label })
+        }
+        val history = android.widget.CheckBox(this).apply {
+            text = "Include raw chat history, action arguments and outputs"
+            isChecked = true
+        }
+        val form = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), dp(8))
+            addView(backupType)
+            addView(history)
+            addView(TextView(this@MainActivity).apply {
+                text = "Uncheck to omit these logs and their recovery copies. The backup keeps learned memory and may contain private data. The original stays unchanged."
+            })
+        }
+        AlertDialog.Builder(this).setTitle("Export private saved content?")
+            .setView(ScrollView(this).apply { addView(form) })
+            .setPositiveButton("Export") { _, _ ->
+                if (client !== gateway || selectedBrain?.id != brain.id || copyingBackup || chatActive || learningActive) return@setPositiveButton
+                val mode = modes.getOrNull(backupType.selectedItemPosition) ?: return@setPositiveButton
+                pendingBackup = PendingBackup(gateway, brain.id, MobileBackupSelection(mode, history.isChecked))
                 val name = brain.name.replace(Regex("[^A-Za-z0-9._ -]"), "_").trim().take(80).ifBlank { "Backup" }
                 val picker = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
                     addCategory(Intent.CATEGORY_OPENABLE)
@@ -2944,7 +2963,7 @@ class MainActivity : Activity() {
         updateActivityControls()
         executor.execute {
             try {
-                saveVerifiedMobileBackup(cacheDir, { staged -> pending.gateway.exportBackup(pending.brainId, pending.mode, staged) }, {
+                saveVerifiedMobileBackup(cacheDir, { staged -> pending.gateway.exportBackup(pending.brainId, pending.selection, staged) }, {
                     if (client !== pending.gateway) throw IOException("The pairing ended before the backup could be saved.")
                     contentResolver.openOutputStream(uri, "w") ?: throw IOException("Android could not open the backup destination.")
                 })

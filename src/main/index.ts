@@ -2975,7 +2975,7 @@ async function bootstrap(): Promise<void> {
     questions,
     taskAttachments,
     {
-      export: async (brainId, destination, mode, signal) => {
+      export: async (brainId, destination, mode, signal, includeRawHistory) => {
         const manager = storageOperationRuntime;
         if (!manager) throw new Error("Studio backup operations are unavailable.");
         const operationId = randomUUID(), session = manager.create(operationId, "export", brainId);
@@ -2983,7 +2983,7 @@ async function bootstrap(): Promise<void> {
         signal.addEventListener("abort", abort, { once: true });
         try {
           signal.throwIfAborted();
-          await repository.exportBundle(brainId, destination, mode, session.hooks, async () => {
+          await repository.exportBundle(brainId, destination, mode, { ...session.hooks, includeRawHistory }, async () => {
             if (mode === "origin") return;
             const paused = (mode === "current" || mode === "private-archive") &&
               (await repository.readConnectedMiniLifecycleSource(brainId, session.hooks.signal))?.suspendedCheckpointId;

@@ -1,5 +1,6 @@
 import type { RemoteHostHealth, RemoteHostOpenRequest, RemoteHostProfile, RemoteHostSaveRequest, RemoteHostingContext } from "../shared/remoteHosting";
-import { REMOTE_HOST_CAPABILITIES } from "../shared/remoteHosting";
+import { REMOTE_HOST_CAPABILITIES, REMOTE_HOST_HISTORY_OPT_OUT } from "../shared/remoteHosting";
+import { checkedIncludeRawHistory } from "../shared/brainExportDisclosure";
 import { IPC } from "../shared/ipc";
 import type { RemoteHostClient } from "./remoteHostClient";
 import type { RemoteHostProfiles } from "./remoteHostProfiles";
@@ -14,7 +15,7 @@ export interface HostedStudioView {
   command(channel: string, args: unknown[]): Promise<unknown>;
 }
 interface Client extends Pick<RemoteHostClient, "health" | "call" | "events" | "protocol" | "close" | "callWithFiles"> {}
-interface Binding { view: HostedStudioView; client: Client; context: RemoteHostingContext; disconnected: boolean; stopEvents(): void }
+interface Binding { view: HostedStudioView; client: Client; context: RemoteHostingContext; supportsHistoryOptOut: boolean; disconnected: boolean; stopEvents(): void }
 export interface RemoteHostingServiceOptions {
   profiles: Pick<RemoteHostProfiles, "list" | "save" | "remove" | "getWithToken">;
   createClient(profile: RemoteHostProfile & { token: string }, importBundle: () => string | undefined): Client;
@@ -70,7 +71,7 @@ export class RemoteHostingService {
     this.opening.set(client, profile.id);
     let stopEvents: () => void = () => {};
     try {
-      await this.health(client);
+      const health = await this.health(client);
       stopEvents = client.events(event => { view?.send(event.channel, ...event.args); }, { onError: () => {
         disconnected = true;
         const binding = view && this.bindings.get(view.id); if (binding) { binding.disconnected = true; binding.context.connected = false; }
@@ -90,7 +91,8 @@ export class RemoteHostingService {
       const context: RemoteHostingContext = { mode: "remote", connected: true, host: profile, ...(brainId ? { brainId } : {}), page: request.page ?? "library" };
       view = await this.options.createView(profile, context, client);
       if (disconnected || this.closing) throw new Error("The server disconnected before its hosted window was ready. Reopen to inspect saved state; no operation was retried.");
-      const binding: Binding = { view, client, context, disconnected: false, stopEvents };
+      const binding: Binding = { view, client, context, supportsHistoryOptOut: health.capabilities.includes(REMOTE_HOST_HISTORY_OPT_OUT),
+        disconnected: false, stopEvents };
       this.bindings.set(view.id, binding);
       view.onClosed(() => { if (this.bindings.get(view!.id) === binding) this.bindings.delete(view!.id); stopEvents(); client.close(); });
       await view.load();
@@ -109,6 +111,9 @@ export class RemoteHostingService {
     const binding = this.binding(senderId);
     if (binding.disconnected) throw new Error("Connection lost. Work may continue on the server. Reopen its hosted window to inspect current state; no local fallback was started.");
     if (typeof channel !== "string" || !Array.isArray(args)) throw new Error("The hosted operation is invalid.");
+    if (channel === IPC.brain.export && !checkedIncludeRawHistory(args[3]) && !binding.supportsHistoryOptOut) {
+      throw new Error("Update the remote host and reopen its window before exporting without raw history. No backup was created.");
+    }
     if (channel === IPC.chat.stageDroppedAttachments || channel === IPC.data.ingestDropped) {
       if (!Array.isArray(args[1]) || args[1].length > 10000 || args[1].some(path => typeof path !== "string")) throw new Error("The dropped-file selection is invalid.");
       const selections = [];

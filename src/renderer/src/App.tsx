@@ -15,6 +15,7 @@ import {
   type ReactNode
 } from "react";
 import { architectureChoiceLabel, brainArchitectureChoice } from "@shared/brainArchitecture";
+import { BRAIN_EXPORT_DISCLOSURE, BRAIN_EXPORT_HISTORY_LABEL } from "@shared/brainExportDisclosure";
 import { DEFAULT_MINI_BPW, miniArchitectureLabel, miniBpwForArchitecture, type MiniBpwPreset } from "@shared/miniBpw";
 import { BrainArchitectureSelector } from "./BrainArchitectureSelector";
 import { builderArchitectureRequest, builderResourcePlanRequestKey, currentBuilderResourcePlan, displayedBuilderDeviceSettings, observeBuilderHardwareProfile,
@@ -1282,7 +1283,7 @@ function LibraryPage({
   onImport(selection: BrainImportSelection, operationId: string): Promise<void>;
   importProgress?: BrainStorageOperationEvent;
   pendingImportId?: string;
-  onExport: (summaries: BrainSummary[], mode?: BrainExportMode) => Promise<void>;
+  onExport: (summaries: BrainSummary[], mode: BrainExportMode, includeRawHistory: boolean) => Promise<void>;
   onMerged: () => void;
   portable: Omit<Parameters<typeof PortableWorkspaceControls>[0], "api" | "desktopUpdates" | "summaries">;
   demo: boolean;
@@ -1295,6 +1296,8 @@ function LibraryPage({
   const [actionError, setActionError] = useState("");
   const actionInFlight = useRef(false), libraryAlive = useRef(true);
   const exportMenu = useRef<HTMLDetailsElement>(null);
+  const [includeRawHistory, setIncludeRawHistory] = useState(true);
+  const exportDisclosureId = useId();
   const visible = summaries.filter((brain) => brain.name.toLocaleLowerCase().includes(query.toLocaleLowerCase()));
   const selection = librarySelection(summaries, selectedIds, visible);
   const busy = loading || pendingAction !== null;
@@ -1332,7 +1335,7 @@ function LibraryPage({
     actionInFlight.current = true; setPendingAction(action); setActionError(""); setMergeOpen(false);
     try {
       if (action === "duplicate") await onDuplicate(captured);
-      else await onExport(captured, mode);
+      else await onExport(captured, mode, includeRawHistory);
     } catch (error) {
       if (libraryAlive.current) setActionError(error instanceof Error ? error.message : `The selected brains could not be ${action === "duplicate" ? "duplicated" : "exported"}.`);
     } finally { actionInFlight.current = false; if (libraryAlive.current) setPendingAction(null); }
@@ -1384,6 +1387,7 @@ function LibraryPage({
           </label>
           {summaries.length || selecting ? <Button disabled={busy} aria-pressed={selecting} onClick={() => {
             closeExportMenu(); setSelecting(current => !current); setSelectedIds(new Set()); setMergeOpen(false); setActionError("");
+            setIncludeRawHistory(true);
           }}>{selecting ? "Done" : "Select"}</Button> : null}</div>
         </div>
 
@@ -1402,7 +1406,15 @@ function LibraryPage({
               if (busy || !selection.selected.length) event.preventDefault();
             }}><Icon name="download" size={16} /><span>Export brain</span><span aria-hidden="true">▾</span></summary>
             <div className="library-export-options" role="group" aria-label="Brain export options">
-              <button type="button" className="library-export-option" disabled={busy || !selection.selected.length} onClick={() => void manage("export", "current")}><span>Current brain</span><small>Complete saved state · default</small></button>
+              <div className="library-export-history">
+                <label>
+                  <input type="checkbox" checked={includeRawHistory} disabled={busy || !selection.selected.length}
+                    aria-describedby={exportDisclosureId} onChange={event => setIncludeRawHistory(event.currentTarget.checked)} />
+                  <span>{BRAIN_EXPORT_HISTORY_LABEL}</span>
+                </label>
+                <small id={exportDisclosureId}>{BRAIN_EXPORT_DISCLOSURE}</small>
+              </div>
+              <button type="button" className="library-export-option" disabled={busy || !selection.selected.length} onClick={() => void manage("export", "current")}><span>Current brain</span><small>Latest saved state · default</small></button>
               <button type="button" className="library-export-option" disabled={busy || !selection.selected.length} onClick={() => void manage("export", "origin")}><span>Original origin</span><small>Original recovery state</small></button>
               <button type="button" className="library-export-option" disabled={busy || !selection.selected.length} onClick={() => void manage("export", "referenced")}><span>Local reference</span><small>Depends on this device's saved blobs</small></button>
             </div>
@@ -10131,11 +10143,11 @@ function WorkspaceSessionController({ session, activeBrain, setActiveBrain, summ
     pendingDeleteTargets.current = targets.slice(1);
     setDeleteTarget(targets[0] ?? null);
   };
-  const exportSelectedBrains = async (selected: BrainSummary[], mode: BrainExportMode = "current"): Promise<void> => {
+  const exportSelectedBrains = async (selected: BrainSummary[], mode: BrainExportMode, includeRawHistory: boolean): Promise<void> => {
     if (!window.omni) { showToast("Export requires the connected desktop runtime."); return; }
     let completed = 0;
     for (const target of selected) {
-      const destination = await window.omni.brain.export(target.id, mode);
+      const destination = await window.omni.brain.export(target.id, mode, undefined, includeRawHistory);
       if (!destination) { showToast(`Export stopped; ${completed} completed.`); return; }
       completed += 1;
     }

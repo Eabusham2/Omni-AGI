@@ -79,7 +79,7 @@ import { validateNativeArchitectureDescriptor } from "./nativeCoreInventory";
 import { validateStandardNativeArchitectureDescriptor } from "./standardNativeArchitecture";
 import { validateBasicNativeArchitectureDescriptor } from "./basicNativeArchitecture";
 import { validateMiniNativeArchitectureDescriptor } from "./miniNativeArchitecture";
-import { assertSavedMiniConnectedRuntimePlanCurrent, miniConnectedImmediateMergeParents, readSavedMiniConnectedBirthCheckpoint, readSavedMiniConnectedExecutionManifest, readSavedMiniConnectedLearnedSelection, readSavedMiniConnectedRootStamp, readSavedMiniConnectedSource, stageSavedMiniConnectedBirthCheckpoint,
+import { assertSavedMiniConnectedRuntimePlanCurrent, miniConnectedImmediateMergeParents, readSavedMiniConnectedBirthCheckpoint, readSavedMiniConnectedExecutionManifest, readSavedMiniConnectedLearnedSelection, readSavedMiniConnectedRootStamp, readSavedMiniConnectedSource, stageSavedMiniConnectedBirthCheckpoint, stageHistoryFreeMiniConnectedExport,
   stageSavedMiniConnectedAgentForkCheckpoint, stageSavedMiniConnectedCheckpoint, stageSavedMiniConnectedPausedRecovery, stageSavedMiniConnectedLearnedReturn, verifySavedMiniConnectedReboundPair, type MiniConnectedNativeArchitectureDescriptor,
   type MiniConnectedPausedSelection, type SavedMiniConnectedLearnedSelection, type SavedMiniConnectedReboundPair, type SavedMiniConnectedRuntimePlan, type SavedMiniConnectedSource } from "./miniConnectedRuntimePlan";
 import { validateMiniConnectedOmniArchive, writeMiniConnectedOmniArchive } from "./miniConnectedOmniArchive";
@@ -101,6 +101,8 @@ import { validateUltraConnectedNativeArchitectureDescriptor } from "./ultraConne
 import { clearStagedConnectedWorkingPublication } from "./connectedWorkingPublicationStaging";
 import { savedToolIntentFiles, validateSavedToolIntent } from "./savedToolIntents";
 import { savedActionEvidenceFiles, rekeyActionEvidenceJobs, validateSavedActionEvidenceFiles } from "./completedActionEvidence";
+import { projectBasicHistory, withoutHostHistory, withoutNativeHistory } from "./exportHistory";
+import { projectUltraExportHistory } from "./ultraExportHistory";
 import { savedAgentOperationFiles, safeAgentOperationPath, validateSavedAgentOperationFiles,
   associateSavedAgentOperations, AGENT_OPERATION_DATA_REQUIRED_FEATURE } from "./savedAgentOperationFiles";
 import { readAgentOperationRecord } from "./agentOperationJournal";
@@ -10299,6 +10301,8 @@ export class BrainRepository {
     operation?: BrainStorageOperationHooks,
     beforeSnapshot?: () => void | Promise<void>
   ): Promise<void> {
+    if (operation?.includeRawHistory !== undefined && typeof operation.includeRawHistory !== "boolean")
+      throw new Error("Choose whether to include raw chat and action history.");
     return withBrainWrite(this, id, async () => {
       const connectedMini = await pathExists(this.miniConnectedManifestPath(id));
       await beforeSnapshot?.();
@@ -10309,14 +10313,26 @@ export class BrainRepository {
 
   private async exportConnectedMiniBundle(id: string, destination: string, mode: BrainExportMode,
     operation?: BrainStorageOperationHooks): Promise<void> {
-    const originOnly = mode === "origin";
+    const originOnly = mode === "origin", includeHistory = operation?.includeRawHistory !== false;
     if (mode === "referenced") await this.initialize();
-    const brain = await this.get(id), source = this.connectedMiniChatSource(brain), brainDirectory = this.brainDirectory(id);
+    const brainDirectory = this.brainDirectory(id);
+    // A regular get can backfill the host books. A history-free export only
+    // needs the read-only native selection and must not touch those books.
+    const source = includeHistory ? this.connectedMiniChatSource(await this.get(id)) :
+      await this.readConnectedMiniLifecycleSource(id, operation?.signal);
     if (!source) throw new Error("Connected Mini export needs its actual ready saved graph.");
     const options = this.catalogReadOptions(operation?.signal);
-    if (!originOnly && source.suspendedCheckpointId && mode !== "current" && mode !== "private-archive")
+    if (includeHistory && !originOnly && source.suspendedCheckpointId && mode !== "current" && mode !== "private-archive")
       throw new Error("A paused Connected Mini needs a self-contained current or private .omni archive.");
-    const pause = !originOnly && source.suspendedCheckpointId ? await this.connectedMiniPauseForRecovery(brainDirectory, source, options, true) : undefined;
+    let pause: MiniConnectedPausedSelection | undefined;
+    if (!originOnly && source.suspendedCheckpointId) {
+      if (includeHistory) pause = (await this.connectedMiniPauseForRecovery(brainDirectory, source, options, true)).selector;
+      else {
+        const { rootSha256, checkpointId, manifestSha256 } = await readSavedMiniConnectedExecutionManifest(
+          brainDirectory, source.descriptor, source.selectedRootSha256, options);
+        pause = { rootSha256, checkpointId, manifestSha256 };
+      }
+    }
     const checkDisk = async (directory: string, bytes: number) => {
       if (operation) await operation.checkDisk(directory, bytes);
       else await ensureDiskReserve(directory, bytes);
@@ -10330,28 +10346,43 @@ export class BrainRepository {
         await mkdir(parent, { mode: 0o700 });
         const copy = scope === "current" ? stageSavedMiniConnectedCheckpoint : stageSavedMiniConnectedBirthCheckpoint;
         const stageOptions = { ...options, checkDisk: (bytes: number) => checkDisk(area, bytes) };
-        const selected = scope === "current" && pause ? await stageSavedMiniConnectedPausedRecovery(brainDirectory, id, storageDirectory,
-          pause.selector, stageOptions) : await copy(brainDirectory, id, storageDirectory, stageOptions);
+        const originalRoot = scope === "current" ? source.selectedRootSha256 :
+          includeHistory ? undefined : (await readSavedMiniConnectedBirthCheckpoint(brainDirectory, id, options)).metadataSha256;
+        const selected = !includeHistory ? await stageHistoryFreeMiniConnectedExport(brainDirectory, id, storageDirectory,
+          scope, originalRoot!, stageOptions, scope === "current" ? pause : undefined) :
+          scope === "current" && pause ? await stageSavedMiniConnectedPausedRecovery(brainDirectory, id, storageDirectory,
+            pause, stageOptions) : await copy(brainDirectory, id, storageDirectory, stageOptions);
         const proof = await readSavedMiniConnectedSource(storageDirectory, id, { ...options, inspectSuspended: true });
-        if (proof.selectedRootSha256 !== selected.metadataSha256 || proof.descriptor.sha256 !== source.descriptor.sha256 ||
-            scope === "current" && proof.selectedRootSha256 !== source.selectedRootSha256) {
+        if (proof.selectedRootSha256 !== selected.metadataSha256 || proof.descriptor.sha256 !== selected.connectedMini.architectureSha256 ||
+            includeHistory && (proof.descriptor.sha256 !== source.descriptor.sha256 ||
+              scope === "current" && proof.selectedRootSha256 !== source.selectedRootSha256)) {
           throw new Error("Connected Mini export changed its selected source or original graph.");
         }
         await this.assertConnectedMiniSnapshotFences(storageDirectory, proof, operation?.signal);
         const raw = await readWholeBrainCatalogMetadata(join(brainDirectory, scope === "current" ? "brain.json" : "origin.json"), options);
-        const owner = normalizeBrain(raw.value, proof);
-        if (owner.id !== id || owner.readiness.state !== "ready" || owner.config.nativeArchitecture?.sha256 !== source.descriptor.sha256)
+        const original = normalizeBrain(raw.value, includeHistory ? proof : source);
+        if (original.id !== id || original.readiness.state !== "ready" || original.config.nativeArchitecture?.sha256 !== source.descriptor.sha256)
           throw new Error("Connected Mini export could not bind its actual saved outer document.");
         const documentPath = join(parent, "brain.json");
-        await checkDisk(area, raw.raw.length);
-        await writeFile(documentPath, raw.raw, { flag: "wx", mode: 0o600 });
-        return { storageDirectory, documentPath, selectedRootSha256: proof.selectedRootSha256, owner };
+        const owner = includeHistory ? original : withoutHostHistory(original);
+        if (includeHistory) {
+          await checkDisk(area, raw.raw.length);
+          await writeFile(documentPath, raw.raw, { flag: "wx", mode: 0o600 });
+        } else {
+          const parentIds = miniConnectedImmediateMergeParents(proof.descriptor);
+          owner.config = { ...owner.config, nativeArchitecture: proof.descriptor };
+          owner.provenance = { originKind: "merged-native", merge: { descriptorSha256: proof.descriptor.sha256,
+            parentIds, initialCurriculumRerun: false } };
+          normalizeBrain(owner, proof);
+        }
+        return { storageDirectory, documentPath, selectedRootSha256: proof.selectedRootSha256,
+          originalRoot: originalRoot ?? proof.selectedRootSha256, owner, original, architectureSha256: proof.descriptor.sha256 };
       };
       const origin = await stage("origin");
-      const bornHost = await readMiniConnectedBirthHost(brainDirectory, origin.owner, { ...options, checkDisk: bytes => checkDisk(area, bytes) })
+      let bornHost = await readMiniConnectedBirthHost(brainDirectory, origin.original, { ...options, checkDisk: bytes => checkDisk(area, bytes) })
         .catch((error: NodeJS.ErrnoException) => { if (error.code !== "ENOENT") throw error; });
       if (originOnly && !bornHost) throw new Error("This connected Mini has no retained original host history for an origin-only export.");
-      if (bornHost) {
+      if (includeHistory && bornHost) {
         const bornEngine = join(brainDirectory, MINI_CONNECTED_BIRTH_HOST_DIRECTORY, "engine");
         if (await pathExists(bornEngine)) {
           for (const [relative, path] of await savedTreeFiles(bornEngine)) {
@@ -10365,7 +10396,37 @@ export class BrainRepository {
         }
       }
       const current = originOnly ? origin : await stage("current"), host = join(area, "host");
-      if (!originOnly) {
+      if (current.architectureSha256 !== origin.architectureSha256)
+        throw new Error("Connected Mini export did not preserve one graph across both selections.");
+      if (!includeHistory) {
+        const projectHost = async (item: typeof origin, target: string, activityPath?: string) => {
+          // The original host ledgers may have recoverable SQLite pages. Build
+          // both new books from scratch, retaining only source attribution.
+          await checkDisk(area, 512 * 1024 + (activityPath ? (await lstat(activityPath)).size : 0));
+          const books = { conversationLedgerPath: join(target, "conversation", "ledger.sqlite3"),
+            activityLedgerPath: BrainActivityLedger.databasePath(target) };
+          const ledger = await ConversationLedger.open(target, id);
+          try { item.owner.conversation = ledger.integrity(); } finally { ledger.close(); }
+          if (activityPath) {
+            // project() can migrate its input. Give it only a disposable,
+            // standalone copy, never the live or immutable original ledger.
+            const input = join(dirname(item.documentPath), "activity-input");
+            await snapshotSavedSqlite(activityPath, BrainActivityLedger.databasePath(input), operation);
+            item.owner.activity = await BrainActivityLedger.project(input, target, id, id, () => undefined, value => value);
+          } else {
+            await BrainActivityLedger.replace(target, id, [], item.owner.trainingSources);
+            const activity = await BrainActivityLedger.open(target, id);
+            try { item.owner.activity = activity.integrity(); } finally { activity.close(); }
+          }
+          item.owner.originChecksum = item === origin ? originChecksumFor(item.owner) : origin.owner.originChecksum;
+          const document = JSON.stringify(item.owner, null, 2);
+          await checkDisk(area, Buffer.byteLength(document));
+          await writeFile(item.documentPath, document, { flag: "wx", mode: 0o600 });
+          return books;
+        };
+        bornHost = await projectHost(origin, join(area, "origin-host"), bornHost?.activityLedgerPath);
+        if (!originOnly) await projectHost(current, host, BrainActivityLedger.databasePath(brainDirectory));
+      } else if (!originOnly) {
         const liveEngine = join(brainDirectory, "engine"), stagedEngine = join(current.storageDirectory, "engine");
         await this.copyArtifactSnapshot(liveEngine, stagedEngine, id, operation);
         await this.copyMcpTaskSnapshot(liveEngine, stagedEngine, operation);
@@ -10377,23 +10438,24 @@ export class BrainRepository {
         await ConversationLedger.clone(brainDirectory, host, id, id);
         await BrainActivityLedger.clone(brainDirectory, host, id, id);
       }
-      const workspace = originOnly ? undefined : await snapshotLearningWorkspace(brainDirectory, join(area, "learning-workspace"), id, {
+      const workspace = !includeHistory || originOnly ? undefined : await snapshotLearningWorkspace(brainDirectory, join(area, "learning-workspace"), id, {
         signal: operation?.signal, checkDisk: async bytes => { await checkDisk(area, bytes); }, admitMetadata: this.teacherMetadataAdmission(operation?.signal)
       });
       const recoveryPointsDirectory = join(area, "snapshots");
-      const includesRecoveryPoints = mode === "private-archive" && await this.copyConnectedMiniRecoveryPoints(join(brainDirectory, "snapshots"),
+      const includesRecoveryPoints = includeHistory && mode === "private-archive" && await this.copyConnectedMiniRecoveryPoints(join(brainDirectory, "snapshots"),
         recoveryPointsDirectory, id, source.descriptor.sha256, operation);
       const live = await this.readConnectedMiniLifecycleSource(id, operation?.signal);
-      if (!live || !originOnly && live.selectedRootSha256 !== current.selectedRootSha256 ||
-          (await readSavedMiniConnectedBirthCheckpoint(brainDirectory, id, options)).metadataSha256 !== origin.selectedRootSha256) {
+      if (!live || !originOnly && live.selectedRootSha256 !== current.originalRoot ||
+          (await readSavedMiniConnectedBirthCheckpoint(brainDirectory, id, options)).metadataSha256 !== origin.originalRoot) {
         throw new Error("Connected Mini changed its saved selection before export.");
       }
       await this.assertConnectedMiniSnapshotFences(brainDirectory, live, operation?.signal);
+      if (origin.owner.originChecksum) operation?.onExportOriginChecksum?.(origin.owner.originChecksum);
       const { rootId, generation, parentId, parentIds } = current.owner.lineage;
       const lineage = { rootId, generation, ...(parentId === undefined ? {} : { parentId }), ...(parentIds === undefined ? {} : { parentIds }) };
       const profile = originOnly ? "origin-portable" : mode === "private-archive" ? mode : mode === "referenced" ? "referenced-local" : "current-portable";
       const bundle = { brain: { id, name: current.owner.name, lineage }, mode: profile,
-        connectedMini: { version: 1, architectureSha256: source.descriptor.sha256,
+        connectedMini: { version: 1, architectureSha256: current.architectureSha256,
           currentRootSha256: current.selectedRootSha256, originRootSha256: origin.selectedRootSha256 },
         current, origin, conversationLedgerPath: originOnly ? bornHost!.conversationLedgerPath : join(host, "conversation", "ledger.sqlite3"),
         activityLedgerPath: originOnly ? bornHost!.activityLedgerPath : BrainActivityLedger.databasePath(host),
@@ -10401,7 +10463,7 @@ export class BrainRepository {
         ...(workspace ? { learningWorkspaceDirectory: join(area, "learning-workspace") } : {}),
         ...(includesRecoveryPoints ? { recoveryPointsDirectory } : {}) } as const;
       const write = (path: string, local?: { storeReference(source: string, receipt: { sha256: string; bytes: number }): Promise<void>;
-        prepareLease(): Promise<void> }) => writeMiniConnectedOmniArchive(path, bundle, { ...options, checkDisk,
+        prepareLease(): Promise<void> }) => writeMiniConnectedOmniArchive(path, bundle, { ...options, checkDisk, includeRawHistory: includeHistory,
         ...(local ? { storeReference: local.storeReference } : {}),
         checkpoint: operation || local ? async progress => {
           await operation?.checkpoint({ phase: "writing", label: "Writing the verified Mini bundle", filesCompleted: progress.filesCompleted,
@@ -10458,6 +10520,7 @@ export class BrainRepository {
     mode: BrainExportMode,
     operation?: BrainStorageOperationHooks
   ): Promise<void> {
+    const includeHistory = operation?.includeRawHistory !== false;
     await operation?.checkpoint({
       phase: "planning",
       label: "Validating export sources and checksums"
@@ -10494,10 +10557,16 @@ export class BrainRepository {
       throw new Error("Mini export requires actual Mini current and immutable origin MSS sources.");
     }
     const nativeMss = nativeUltra || nativeBasic || nativeMini;
-    const nativeCapture = nativeUltra ? await collectNativeUltraArchive({
+    const originalCapture = nativeUltra ? await collectNativeUltraArchive({
       current: { engine: engineDirectory, metadata: catalogCurrentMetadata },
       origin: { engine: immutableEngine, metadata: catalogOriginMetadata }
     }, catalogOptions, nativeBirth) : undefined;
+    const projectedUltra = !includeHistory && originalCapture ? await projectUltraExportHistory(
+      originalCapture, join(activityExportRoot, "history-ultra"), { ...catalogOptions, checkDisk: async bytes => {
+        if (operation) await operation.checkDisk(activityExportRoot, bytes);
+        else await ensureDiskReserve(activityExportRoot, bytes);
+      } }) : undefined;
+    const nativeCapture = projectedUltra?.capture ?? originalCapture;
     const requireNativeExportSource = (scope: "current" | "origin", name: string, source: StreamingZipSource): void => {
       if (!nativeCapture) throw new Error("Native export source has no actual selected archive.");
       const archive = nativeCapture.archives[scope], generated = archive.generatedFiles?.get(name);
@@ -10519,8 +10588,8 @@ export class BrainRepository {
       // invent a physical path for generated pending-state DATA here.
       await copyUltraStateFile(nativeCapture.archives[scope], name, target, { ...catalogOptions, checkDisk });
     };
-    const taskArchive = await captureMcpTaskArchive({ current: engineDirectory, origin: immutableEngine },
-      join(activityExportRoot, "mcp-task-capture"), this.mcpTaskOptions(operation));
+    const taskArchive = includeHistory ? await captureMcpTaskArchive({ current: engineDirectory, origin: immutableEngine },
+      join(activityExportRoot, "mcp-task-capture"), this.mcpTaskOptions(operation)) : undefined;
     let embeddedMcpTasksPresent = false;
     let embeddedTeacherMediaPresent = false;
     const storedOriginBytes = await readFile(join(directory, "origin.json"));
@@ -10536,6 +10605,12 @@ export class BrainRepository {
         ? clone(storedOriginValue) as BrainDocument
         : clone(currentBrain);
     normalizeBrain(portableBrain);
+    const exportedOrigin = includeHistory ? undefined : withoutHostHistory(originBrain);
+    if (exportedOrigin) {
+      exportedOrigin.originChecksum = originChecksumFor(exportedOrigin);
+      portableBrain = withoutHostHistory(portableBrain);
+    }
+    const exportChecksum = exportedOrigin?.originChecksum ?? storedOriginChecksum;
     const readMiniSource = (engine: string, brainId: string) => readSavedMiniArchiveJournal({ boundaryDirectory: directory,
       metadataPath: join(engine, "brain.json"), stateDirectory: join(engine, "state") }, brainId, catalogOptions);
     const miniOrigin = nativeMini ? await readMiniSource(immutableEngine, originBrain.id) : undefined;
@@ -10560,6 +10635,13 @@ export class BrainRepository {
         portableBrain.journal ?? [],
         portableBrain.trainingSources
       );
+    } else if (!includeHistory) {
+      // Build a new database, not a DELETE over the original pages. This keeps
+      // source attribution but no journal text, WAL or recoverable free pages.
+      const input = join(activityExportRoot, "activity-input");
+      await snapshotSavedSqlite(BrainActivityLedger.databasePath(directory), BrainActivityLedger.databasePath(input), operation);
+      await BrainActivityLedger.project(input, activityExportBrainDirectory, portableBrain.id, portableBrain.id,
+        () => undefined, source => source);
     } else {
       await snapshotSavedSqlite(
         BrainActivityLedger.databasePath(directory),
@@ -10574,7 +10656,7 @@ export class BrainRepository {
       activity.close();
     }
     portableBrain.activity = activitySummary;
-    if (mode !== "origin") {
+    if (includeHistory && mode !== "origin") {
       await snapshotSavedSqlite(
         join(directory, "conversation", "ledger.sqlite3"),
         join(activityExportBrainDirectory, "conversation", "ledger.sqlite3"),
@@ -10583,7 +10665,7 @@ export class BrainRepository {
     }
     const conversation = await ConversationLedger.open(activityExportBrainDirectory, portableBrain.id);
     try {
-      if (mode === "origin") conversation.backfill(portableBrain.messages, portableBrain.traces);
+      if (includeHistory && mode === "origin") conversation.backfill(portableBrain.messages, portableBrain.traces);
       portableBrain.conversation = conversation.integrity();
     } finally {
       conversation.close();
@@ -10631,6 +10713,7 @@ export class BrainRepository {
       await assertSafeTensorsFile(plasticityPath, "plastic.safetensors");
     } else assertSafeTensors(plasticityFallback!, "plastic.safetensors");
     }
+    const exportedEngine = includeHistory ? engineState : projectedUltra?.current ?? withoutNativeHistory(engineState);
     const entries: Record<string, StreamingZipSource> = {
       "model-card.md": {
         name: "model-card.md",
@@ -10638,8 +10721,9 @@ export class BrainRepository {
           `# ${portableBrain.name}\n\nOmniCortex brain ${portableBrain.id}.\n\n` +
             `Preset: ${portableBrain.config.preset}\n\n` +
             `Memory recipe: ${portableBrain.config.memoryRecipe ?? "adaptive-retention"}\n\n` +
-            `Unsanitized saved-instance export: chat, activity, artifacts, workspace, ` +
-            `pending replay jobs and ingestion cursors are preserved. Share only with trusted recipients. ` +
+            (includeHistory ? "Unsanitized saved-instance export: chat, activity, action arguments and outputs, artifacts, workspace, pending replay jobs and ingestion cursors are preserved. " :
+              "Raw chat and action history excluded. Conversation ledgers, chat replay jobs, tool evidence, activity journal, workspace, generated artifacts and recovery points are not included. Learned memory and other saved data may still contain private information. ") +
+            `Share only with trusted recipients. ` +
             `OS-vault credentials are not included. Import starts dormant; a collision rekeys the live identity. ` +
             `Dataset continuation retains its original absolute-path/stat, content, kind/policy/epoch ` +
             `and parser bindings; relocated sources are not automatically remapped. ` +
@@ -10654,7 +10738,7 @@ export class BrainRepository {
       },
       "state/engine.json": {
         name: "state/engine.json",
-        contents: engineState
+        contents: exportedEngine
       },
       "activity/ledger.sqlite3": {
         name: "activity/ledger.sqlite3",
@@ -10688,7 +10772,7 @@ export class BrainRepository {
       entries[name] = { name, sourcePath: blobPath };
     };
     for (const source of originBrain.trainingSources) await includeSavedSourceBlob(source);
-    for (const [artifactEngine, artifactBrainId, prefix] of [
+    if (includeHistory) for (const [artifactEngine, artifactBrainId, prefix] of [
       [engineDirectory, portableBrain.id, "artifacts"],
       [immutableEngine, originBrain.id, "origin/artifacts"]
     ] as const) {
@@ -10743,9 +10827,8 @@ export class BrainRepository {
         entries[archivePath] = { name: archivePath, sourcePath };
       }
     }
-    // The original is immutable, including its content checksum and user
-    // annotations. A different exported ledger does not redefine the origin.
-    portableBrain.originChecksum = storedOriginChecksum;
+    // Only the exported copy references the projected birth document.
+    portableBrain.originChecksum = exportChecksum;
     entries["state/brain.json"] = {
       name: "state/brain.json",
       contents: strToU8(JSON.stringify(portableBrain, null, 2))
@@ -10846,13 +10929,14 @@ export class BrainRepository {
         contents: validEmptySafetensors(`Local content reference ${references.currentPlasticity}`)
       };
     }
+    const exportedImmutable = includeHistory ? immutableState : projectedUltra?.origin ?? withoutNativeHistory(immutableState);
     entries["origin/state/brain.json"] = {
       name: "origin/state/brain.json",
-      contents: storedOriginBytes
+      contents: exportedOrigin ? Buffer.from(JSON.stringify(exportedOrigin, null, 2)) : storedOriginBytes
     };
     entries["origin/state/engine.json"] = {
       name: "origin/state/engine.json",
-      contents: immutableState
+      contents: exportedImmutable
     };
     const originGeometryEngine = immutableStateExists ? immutableEngine : engineDirectory;
     const originGeometryState = JSON.parse(Buffer.from(immutableState).toString("utf8")) as unknown;
@@ -10963,7 +11047,7 @@ export class BrainRepository {
       throw new Error("Saved catalog source metadata changed while preparing format2 export; no stale closure was archived.");
     }
     for (const source of catalogArchive.sources) entries[source.name] = source;
-    for (const source of taskArchive.sources) entries[source.name] = source;
+    for (const source of taskArchive?.sources ?? []) entries[source.name] = source;
     if (!nativeUltra && currentEngineMetadata && originEngineMetadata) {
       const connected = await collectConnectedArchive({
         instanceRoot: directory, repositoryRoot: this.root,
@@ -10984,14 +11068,22 @@ export class BrainRepository {
       [immutableEngine, originEngineMetadata, "origin", originBrain.id, "origin/conversation"]
     ] as const) {
       if (!metadata) continue;
+      for (const [relative, path] of await savedConceptIdViewFiles(sourceEngine)) {
+        const name = `concept-views/${scope}/${relative.split("/").at(-1)}`;
+        entries[name] = { name, sourcePath: path };
+      }
+      const joint = nativeUltra ? new Map<string, string>() : await savedJointGenerationFiles(metadata, (kind, relative) =>
+        join(sourceEngine, "state", ...(kind === "joint" ? ["ingestion-joint"] : []), ...relative.split("/"))
+      );
+      for (const [relative, sourcePath] of joint) {
+        const name = `joint/${scope}/${relative}`;
+        entries[name] = { name, sourcePath };
+      }
+      if (!includeHistory) continue;
       const execution = await nativeExecutionFiles(sourceEngine, String((metadata as Record<string, unknown>).brain_id));
       if (nativeMini) assertMiniOmniExecutionArchive(metadata, execution);
       for (const [relative, path] of execution.files) {
         const name = `execution/${scope}/${relative}`;
-        entries[name] = { name, sourcePath: path };
-      }
-      for (const [relative, path] of await savedConceptIdViewFiles(sourceEngine)) {
-        const name = `concept-views/${scope}/${relative.split("/").at(-1)}`;
         entries[name] = { name, sourcePath: path };
       }
       for (const [file, path] of await savedToolIntentFiles(sourceEngine)) {
@@ -11036,13 +11128,6 @@ export class BrainRepository {
         entries[name] = { name, sourcePath: snapshot };
       }
       validateSavedWorkingPages(snapshot, metadata);
-      const joint = nativeUltra ? new Map<string, string>() : await savedJointGenerationFiles(metadata, (kind, relative) =>
-        join(sourceEngine, "state", ...(kind === "joint" ? ["ingestion-joint"] : []), ...relative.split("/"))
-      );
-      for (const [relative, sourcePath] of joint) {
-        const name = `joint/${scope}/${relative}`;
-        entries[name] = { name, sourcePath };
-      }
       if (nativeUltra && await pathExists(join(sourceEngine, "events.sqlite3"))) {
         const snapshot = join(activityExportRoot, `${scope}-native-events.sqlite3`);
         await snapshotSavedSqlite(join(sourceEngine, "events.sqlite3"), snapshot, operation);
@@ -11050,7 +11135,7 @@ export class BrainRepository {
         entries[name] = { name, sourcePath: snapshot };
       }
     }
-    const mainEvolutionArchive = await savedEvolutionArchive(this.brainDirectory(portableBrain.id));
+    const mainEvolutionArchive = includeHistory ? await savedEvolutionArchive(this.brainDirectory(portableBrain.id)) : undefined;
     if (mainEvolutionArchive) entries["evolution/host/archive.json"] = { name: "evolution/host/archive.json", sourcePath: mainEvolutionArchive };
     const [currentSubstrate, originSubstrate] = await Promise.all([
       nativeUltra ? undefined : collectSubstrateSnapshot(
@@ -11116,12 +11201,20 @@ export class BrainRepository {
     ]) {
       for (const source of snapshot?.sources ?? []) entries[source.name] = source;
     }
+    if (nativeBasic && !includeHistory) {
+      for (const scope of ["current", "origin"] as const) {
+        await projectBasicHistory(entries, scope, activityExportRoot, catalogOptions, async bytes => {
+          if (operation) await operation.checkDisk(activityExportRoot, bytes);
+          else await ensureDiskReserve(activityExportRoot, bytes);
+        });
+      }
+    }
     const recoveryPoints: NonNullable<OmniManifest["recoveryPoints"]> = [];
     const snapshotRoot = join(directory, "snapshots");
     const otherOwnerSnapshots = nativeMini && mode === "origin" && currentBrain.id !== originBrain.id;
     if (otherOwnerSnapshots) entries["model-card.md"]!.contents = strToU8(Buffer.from(entries["model-card.md"]!.contents!).toString("utf8") +
       "\nThis ancestor-only export excludes the descendant owner's recovery points. Export the current instance to transport them.\n");
-    if (!otherOwnerSnapshots && await pathExists(snapshotRoot)) {
+    if (includeHistory && !otherOwnerSnapshots && await pathExists(snapshotRoot)) {
       for (const entry of await readdir(snapshotRoot, { withFileTypes: true })) {
         if (!entry.name.endsWith(".meta.json")) continue;
         if (!entry.isFile() || entry.isSymbolicLink()) throw new Error("Saved recovery-point record is unsafe.");
@@ -11174,10 +11267,10 @@ export class BrainRepository {
       entries["model-card.md"]!.contents = strToU8(modelCard + "\nAlready-missing historical recovery payloads (records retained, not claimed restorable):\n" +
         missingHistory.map((snapshot) => `${snapshot.id}: ${snapshot.missingPayloads.join(", ")}`).join("\n") + "\n");
     }
-    const learningWorkspace = await snapshotLearningWorkspace(directory, join(activityExportRoot, "learning-workspace"), id, {
+    const learningWorkspace = includeHistory ? await snapshotLearningWorkspace(directory, join(activityExportRoot, "learning-workspace"), id, {
       signal: operation?.signal, checkDisk: async bytes => { await operation?.checkDisk(this.root, bytes); },
       admitMetadata: this.teacherMetadataAdmission(operation?.signal)
-    });
+    }) : undefined;
     if (learningWorkspace) for (const [relative, sourcePath] of learningWorkspace.files) {
       const name = `learning-workspace/${relative}`; entries[name] = { name, sourcePath };
     }
@@ -11236,7 +11329,7 @@ export class BrainRepository {
       if (expectedCatalog && (observed.sha256 !== expectedCatalog.sha256 || observed.bytes !== expectedCatalog.bytes)) {
         throw new Error("Saved whole-brain catalog changed during export staging; no archive was published.");
       }
-      const expectedTask = taskArchive.files.get(path);
+      const expectedTask = taskArchive?.files.get(path);
       if (expectedTask && (observed.sha256 !== expectedTask.sha256 || observed.bytes !== expectedTask.bytes)) throw new Error("MCP task capture changed during archive staging; no archive was published.");
       if (path === "native-birth/ultra-connected-origin.json" && nativeCapture?.declaration.immutableBirth?.markerSha256 !== observed.sha256) throw new Error("Native immutable birth marker changed during export staging.");
     }
@@ -11247,18 +11340,19 @@ export class BrainRepository {
       throw new Error("Saved instance changed during export; retry after its checkpoint finishes.");
     }
     if (miniCurrent && miniOrigin) {
-      for (const [scope, bytes, proof] of [["current", engineState, miniCurrent], ["origin", immutableState, miniOrigin]] as const) {
+      for (const [scope, bytes, proof] of [["current", exportedEngine, miniCurrent], ["origin", exportedImmutable, miniOrigin]] as const) {
         const metadataPath = join(stagedSourceRoot, `mini-${scope}.json`);
         await atomicWrite(metadataPath, Buffer.from(bytes));
         const checked = await readSavedMiniRuntimeShapeFromPaths({ boundaryDirectory: activityExportRoot, metadataPath,
           stateDirectory: join(stagedSourceRoot, "mutable", scope) }, proof.brainId, catalogOptions);
-        if (checked.metadataSha256 !== proof.metadataSha256 || checked.stateGeneration !== proof.stateGeneration) {
+        if (checked.metadataSha256 !== (includeHistory ? proof.metadataSha256 : sha256(Buffer.from(bytes))) ||
+            checked.stateGeneration !== proof.stateGeneration || checked.parameterChecksum !== proof.parameterChecksum) {
           throw new Error("Mini archive changed its native selection during independent byte staging.");
         }
       }
     }
     if (nativeCapture) {
-      for (const [scope, bytes, owner] of [["current", engineState, portableBrain.id], ["origin", immutableState, originBrain.id]] as const) {
+      for (const [scope, bytes, owner] of [["current", exportedEngine, portableBrain.id], ["origin", exportedImmutable, originBrain.id]] as const) {
         const root = join(stagedSourceRoot, "native", scope);
         if (nativeReferences) {
           // Check the exact content-addressed bytes the reference archive
@@ -11316,9 +11410,9 @@ export class BrainRepository {
       quantization: nativeCapture ? "native-ultra26" : nativeBasic ? "native-basic-radix3-g128-f16" : nativeMini ? MINI_OMNI_QUANTIZATION : "ternary-effective",
       ...(nativeCapture ? { nativeUltra: nativeCapture.declaration } : {}),
       conversationProjection: {
-        historyIncluded: true,
-        omittedLedgerRows: 0,
-        omittedPendingReplayJobs: 0
+        historyIncluded: includeHistory,
+        omittedLedgerRows: includeHistory ? 0 : Number((currentEngineMetadata as { conversation?: { totalEntries?: number } })?.conversation?.totalEntries ?? 0),
+        omittedPendingReplayJobs: includeHistory ? 0 : ((currentEngineMetadata as { pending_chat_slow_learning?: unknown[] })?.pending_chat_slow_learning?.length ?? 0)
       },
       packedTernary:
         selectedPacked && immutablePacked
@@ -11348,6 +11442,7 @@ export class BrainRepository {
       references,
       files: fileRecords
     };
+    operation?.onExportOriginChecksum?.(exportChecksum);
     const manifestContents = strToU8(JSON.stringify(manifest, null, 2));
     entries["manifest.json"] = {
       name: "manifest.json",

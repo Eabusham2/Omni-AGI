@@ -3403,7 +3403,7 @@ export interface OmniApi {
       snapshotId: string,
       operationId?: string
     ): Promise<BrainDocument>;
-    export(id: string, mode?: BrainExportMode, operationId?: string): Promise<string | null>;
+    export(id: string, mode?: BrainExportMode, operationId?: string, includeRawHistory?: boolean): Promise<string | null>;
     importFile(operationId?: string): Promise<BrainDocument | null>;
     onImported(listener: (brain: BrainDocument) => void): () => void;
     onImportFailed(listener: (failure: BrainImportFailure) => void): () => void;

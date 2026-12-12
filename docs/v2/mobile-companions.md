@@ -141,7 +141,7 @@ after it hears fresh quiet.
 
 On Android and iOS, open **Brain controls → Training & Evolution** to review saved runs. On a quiet, loaded brain, you can confirm Nap, train from text you enter, or learn from retained replay if the brain supports it. These isolated runs do not install automatically. Refresh the saved runs, then review and confirm any Stop, Install, or Rollback that Studio offers. Use Studio to register protected evaluation data or inspect detailed errors; the phone never sends host file paths.
 
-Use **Import backup** on the connection overview to send an `.omni` file to Studio. Phone exports are self-contained; they can contain private saved content. Studio handles both operations, and imported brains start unloaded.
+Use **Import backup** on the connection overview to send an `.omni` file to Studio. Phone exports are self-contained. **Include raw chat history, action arguments and outputs** is checked by default. Uncheck it to [exclude these records and their recovery copies](USER_GUIDE.md#keep-private-exports-private). The companion will not save a history-free export if the host cannot confirm that choice. Learned memory can still contain private details. Imported brains start unloaded.
 
 Use **Build** on the connection overview to create a brain on Studio. Choose an architecture and, for Mini, a BPW. You can add initial files and choose whether to personalize before confirming. The same paired device can see or remove files it staged for a Build that has not started. **Merge** combines compatible saved brains on Studio while leaving the parents intact.
 

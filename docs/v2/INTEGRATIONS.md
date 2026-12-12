@@ -222,7 +222,12 @@ Use **Execution host** in setup or memory/storage settings to choose your device
 
 Enable child agents from **Agents**, set their maximum concurrency, and review the capacity estimate. Children share their main brain's resource envelope. See [Agents and self-forking](agent-forks.md).
 
-Exports and copies can preserve conversations, learned content, source files, tool results and pending work. Private exports are unsanitized. Credentials, device permissions, live external sessions and one-use approvals are not portable. Reconnect accounts and review the destination's access before resuming external work.
+Exports include raw chat, action arguments and tool outputs by default. Clear
+**Include raw chat history, action arguments and outputs** to leave these and
+their recovery copies out of the archive. [Review what is omitted](USER_GUIDE.md#keep-private-exports-private)
+before sharing. Learned content and source files can still be private. Live
+sessions and device permissions do not transfer; reconnect and review access
+on the destination.
 
 ## Developer reference
 

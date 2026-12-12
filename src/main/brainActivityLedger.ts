@@ -928,7 +928,7 @@ export class BrainActivityLedger {
     targetBrainDirectory: string,
     sourceBrainId: string,
     targetBrainId: string,
-    transformJournal: (entry: JournalEntry) => JournalEntry,
+    transformJournal: (entry: JournalEntry) => JournalEntry | undefined,
     transformSource: (source: TrainingSource) => TrainingSource
   ): Promise<BrainActivityLedgerSummary> {
     const source = await this.open(sourceBrainDirectory, sourceBrainId);
@@ -938,7 +938,8 @@ export class BrainActivityLedger {
       source.integrity();
       const journalBatch: JournalEntry[] = [];
       for (const entry of source.journals()) {
-        journalBatch.push(transformJournal(entry));
+        const projected = transformJournal(entry);
+        if (projected) journalBatch.push(projected);
         if (journalBatch.length >= 100) {
           target.appendJournals(journalBatch.splice(0));
         }

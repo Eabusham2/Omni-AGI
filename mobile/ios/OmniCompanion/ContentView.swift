@@ -1533,6 +1533,8 @@ private struct MobileInstanceControls: View {
                 NavigationLink("Recovery Points") { MobileRecoveryPointsView() }
                 NavigationLink("Training & Evolution") { MobileEvolutionView(brainID: model.selectedBrainID) }
                 NavigationLink("Agents & native forks") { MobileAgentsView(brainID: model.selectedBrainID) }
+                Toggle("Include raw chat history, action arguments and outputs", isOn: $model.includeRawHistory)
+                    .disabled(model.isCopyingArchive || confirmExport)
                 Button("Export backup…") { confirmExport = true }
                     .disabled(model.isCopyingArchive || model.isChatting || model.isLearning)
                 if let backup = model.exportedArchive, backup.brainID == model.selectedBrainID {
@@ -1551,11 +1553,15 @@ private struct MobileInstanceControls: View {
             } message: {
                 Text("The host waits for a safe boundary and keeps saved work.")
             }
-            .confirmationDialog("Export private saved content?", isPresented: $confirmExport) {
-                Button("Current backup") { model.exportBackup(mode: .current) }
-                Button("Original backup") { model.exportBackup(mode: .origin) }
-                Button("Private archive with Recovery Points") { model.exportBackup(mode: .privateArchive) }
-            } message: { Text("These backups can contain conversations, learning material, and other private saved data.") }
+            .confirmationDialog("Export private saved content?", isPresented: $confirmExport, presenting: model.includeRawHistory) { include in
+                Button("Current backup") { model.exportBackup(.init(mode: .current, includeRawHistory: include)) }
+                Button("Original backup") { model.exportBackup(.init(mode: .origin, includeRawHistory: include)) }
+                Button("Private archive with Recovery Points") { model.exportBackup(.init(mode: .privateArchive, includeRawHistory: include)) }
+            } message: { include in
+                let history = include ? "Includes raw chat history, action arguments and outputs."
+                    : "Excludes raw chat history, action arguments and outputs, including recovery copies."
+                Text("\(history) The backup keeps learned memory and may contain private data. The original stays unchanged.")
+            }
         }
     }
 }

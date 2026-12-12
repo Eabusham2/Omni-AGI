@@ -16,6 +16,21 @@ class OmniGatewayClientTest {
     val backupCache = TemporaryFolder()
 
     @Test
+    fun onlyFullBackupsAcceptLegacyHostsWithoutHistoryConfirmation() {
+        val full = MobileBackupSelection(MobileBackupMode.CURRENT, includeRawHistory = true)
+        assertEquals(mapOf("mode" to "current", "confirmed" to true), full.requestFields())
+        assertTrue(full.acceptsHistoryHeader(null))
+        assertTrue(full.acceptsHistoryHeader("true"))
+        assertFalse(full.acceptsHistoryHeader("false"))
+        val filtered = MobileBackupSelection(MobileBackupMode.PRIVATE_ARCHIVE, includeRawHistory = false)
+        assertEquals(mapOf("mode" to "private-archive", "confirmed" to true, "includeRawHistory" to false), filtered.requestFields())
+        assertTrue(filtered.acceptsHistoryHeader("false"))
+        assertFalse(filtered.acceptsHistoryHeader(null))
+        assertFalse(filtered.acceptsHistoryHeader("true"))
+        assertFalse(filtered.acceptsHistoryHeader("0"))
+    }
+
+    @Test
     fun incompleteBackupDoesNotWriteToTheUserDocument() {
         var documentOpened = false
         assertThrows(IOException::class.java) {

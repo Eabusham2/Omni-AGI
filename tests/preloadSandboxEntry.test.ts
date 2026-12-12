@@ -76,6 +76,16 @@ describe("complete sandbox-compatible Studio preload entry", () => {
     for (const forbidden of ["require", "ipcRenderer", "contextBridge", "process", "crypto"]) expect(Object.hasOwn(value.api!, forbidden)).toBe(false);
   });
 
+  it("preserves the export operation ID and sends an explicit raw history choice, defaulting to included", async () => {
+    const value = harness();
+    await value.api!.brain.export("saved", "current");
+    await value.api!.brain.export("saved", "origin", "export-id", false);
+    expect(value.invoke.mock.calls).toEqual([
+      [IPC.brain.export, "saved", "current", undefined, true],
+      [IPC.brain.export, "saved", "origin", "export-id", false]
+    ]);
+  });
+
   it("uses browser UUIDs and keeps subscription identity, owner, buffering and disposal at the typed IPC boundary", async () => {
     const value = harness(), received: SparseSubstrateUiEvent[] = [];
     const baseline = value.phases.length;

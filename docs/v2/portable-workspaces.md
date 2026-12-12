@@ -1,10 +1,17 @@
 # Create a portable Omni workspace
 
 In the desktop Brain Library, open **Portable workspace → Create a portable copy**.
-Select one ready, unloaded brain. The export is private: it keeps the complete
-saved archive, including private saved history and state, plus ordinary appearance
-and tool preferences. It does not copy the installation's credential stores,
-browser session storage, device authority, or an empty storage reservation.
+Select one ready, unloaded brain. **Include raw chat history, action arguments
+and outputs** is checked by default for a complete saved archive. Uncheck it
+to leave out those logs, the journal, temporary chat and replay data, working
+memory pages, recovery copies and points, workspace files, generated artifacts
+and tool data. This choice applies to both a new portable folder and a new
+copy with a verified update. It does not change the original.
+
+Either copy keeps learned memory and ordinary appearance and tool preferences.
+Treat it as private, not anonymous. Omni does not copy the installation's
+credential stores, browser session storage, device authority, or an empty
+storage reservation.
 
 Choose **Create portable folder** and pick a new folder on a writable filesystem. The runtime must match the
 operating system and CPU architecture where it will run.

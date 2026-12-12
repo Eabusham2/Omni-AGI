@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { BrowserWindow, dialog, ipcMain, safeStorage, type IpcMainInvokeEvent, type OpenDialogOptions, type SaveDialogOptions, type MessageBoxOptions } from "electron";
 import { IPC } from "../shared/ipc";
-import { REMOTE_HOST_CAPABILITIES } from "../shared/remoteHosting";
+import { REMOTE_HOST_CAPABILITIES, REMOTE_HOST_HISTORY_OPT_OUT } from "../shared/remoteHosting";
 import type { RemoteHostOpenRequest, RemoteHostSaveRequest } from "../shared/remoteHosting";
 import { RemoteHostClient } from "./remoteHostClient";
 import { RemoteHostProfiles } from "./remoteHostProfiles";
@@ -87,7 +87,7 @@ export async function initializeRemoteHosting(options: {
     gateway = new RemoteHostGateway({ token: options.server.token, port: options.server.port,
       temporaryRoot: join(options.deviceRoot, "remote-host-runtime"),
       metadata: { format: "omni-full-host", version: 1, protocolVersion: 1, appVersion: options.appVersion,
-        hostName: hostname(), capabilities: [...REMOTE_HOST_CAPABILITIES] },
+        hostName: hostname(), capabilities: [...REMOTE_HOST_CAPABILITIES, REMOTE_HOST_HISTORY_OPT_OUT] },
       invoke: (channel, args) => {
         requireAdmission();
         const window = options.mainWindow();

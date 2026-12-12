@@ -752,7 +752,7 @@ you if other selected brains are outside it. **Clear** clears the selection and
 | Action | Result |
 | --- | --- |
 | **Duplicate** | An independent saved copy. |
-| **Export brain → Current brain** | A `.omni` backup of complete saved state. |
+| **Export brain → Current brain** | A `.omni` backup of current saved state, with raw history included by default. |
 | **Export brain → Original origin** | An export based on the original recovery state. |
 | **Export brain → Local reference** | A smaller reference that depends on this device's saved blobs. |
 | **Merge** | A new brain from two or more eligible native parents. |
@@ -839,6 +839,18 @@ loading the brain. See [portable workspaces](portable-workspaces.md) for the
 Windows, macOS and Linux requirements.
 
 ### Keep private exports private
+
+**Include raw chat history, action arguments and outputs** starts checked.
+Leave it checked for a full backup. Clear it to export without chat messages,
+tool inputs and results, or the saved records that can reproduce them. This
+also leaves out recovery points, temporary chat context, pending chat replay,
+the activity journal, generated artifacts and the learning workspace. The
+original brain is unchanged. If an older or merged checkpoint binds history
+to the model in a way that cannot be separated safely, the export stops
+instead of silently including those records.
+
+This is not a way to make a brain anonymous. Learned memory, retained training
+sources, file paths and settings may still contain private information.
 
 A complete `.omni` export may contain conversations, personal facts, attachments,
 questions, learning sources, artifacts and pending work. Treat it as a private

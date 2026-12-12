@@ -14,6 +14,12 @@
 .library-export-option:hover:not(:disabled) { background: var(--surface-2, var(--surface)); }
 .library-export-option:focus-visible { outline: 2px solid var(--accent, var(--violet-2)); outline-offset: -2px; }
 .library-export-option:disabled { opacity: .6; cursor: not-allowed; }
+.library-selection-toolbar .library-export-options { max-height: 65vh; overflow: auto; }
+.library-export-history { display: grid; gap: 6px; padding: 10px; border-bottom: 1px solid var(--border); line-height: 1.4; }
+.library-export-history label { display: flex; align-items: flex-start; gap: 8px; font-size: 13px; font-weight: 600; cursor: pointer; }
+.library-export-history input { flex: none; width: 16px; height: 16px; margin: 1px 0 0; accent-color: var(--accent); cursor: inherit; }
+.library-export-history input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.library-export-history small { color: var(--text-2); font-size: 12px; }
 .library-management-status { margin: 0 0 14px; color: var(--text-2); font-size: 13px; }
 .library-management-error { margin: 0 0 14px; padding: 10px 12px; color: var(--text); border-inline-start: 3px solid var(--danger, #d84848); background: var(--surface); }
 .library-content .brain-card--selectable { cursor: pointer; }

@@ -439,9 +439,9 @@ it.skipIf(!process.env.OMNI_BROWSER_TEST_CHROME)("downloads only the explicitly 
     { ingestPaths: async () => { throw new Error("No learning."); } }, Object.assign(new EventEmitter(), {
       sendMobileTurn: async () => { throw new Error("No running brain."); }, cancel: () => 0
     }), undefined, undefined, undefined, undefined, undefined, {
-      export: async (id, destination, mode) => {
+      export: async (id, destination, mode, _signal, includeRawHistory) => {
         expect(id).toBe(brain.id);
-        exported.push(mode); await writeFile(destination, `Synthetic ${mode} backup`);
+        exported.push(mode); await writeFile(destination, `Synthetic ${mode} backup; history=${includeRawHistory}`);
       }
     });
   const browser = await chromium.launch({ executablePath: process.env.OMNI_BROWSER_TEST_CHROME, timeout: 8000 });
@@ -455,17 +455,29 @@ it.skipIf(!process.env.OMNI_BROWSER_TEST_CHROME)("downloads only the explicitly 
     await page.getByRole("status").filter({ hasText: "Connected to Studio." }).waitFor();
     const type = page.getByLabel("Backup type");
     const download = page.getByRole("button", { name: "Download backup", exact: true });
+    const history = page.getByRole("checkbox", { name: "Include raw chat history, action arguments and outputs" });
+    expect(await history.isChecked()).toBe(true);
     await type.selectOption("private-archive");
     page.once("dialog", dialog => { void dialog.dismiss(); }); await download.click();
     expect(exported).toEqual([]);
-    for (const mode of ["current", "origin", "private-archive"]) {
+    for (const mode of ["current", "origin", "private-archive"]) for (const include of [true, false]) {
       await type.selectOption(mode);
-      page.once("dialog", dialog => { void dialog.accept(); });
+      await history.setChecked(include);
+      let review = "";
+      page.once("dialog", dialog => { review = dialog.message(); void dialog.accept(); });
       const [saved] = await Promise.all([page.waitForEvent("download", { timeout: 5000 }), download.click()]);
+      expect(review).toContain(include ? "Includes raw chat history" : "Excludes raw chat history");
       expect(saved.suggestedFilename()).toBe(`omni-${mode}.omni`);
-      expect(await readFile((await saved.path())!, "utf8")).toBe(`Synthetic ${mode} backup`);
+      expect(await readFile((await saved.path())!, "utf8")).toBe(`Synthetic ${mode} backup; history=${include}`);
     }
-    expect(exported).toEqual(["current", "origin", "private-archive"]);
+    expect(exported).toEqual(["current", "current", "origin", "origin", "private-archive", "private-archive"]);
+    // A host ignoring the opt-out must not cause a full backup to be saved.
+    await page.route("**/export", route => route.fulfill({
+      status: 200, contentType: "application/octet-stream", body: "Full backup"
+    }));
+    page.once("dialog", dialog => { void dialog.accept(); });
+    await download.click();
+    await page.getByRole("status").filter({ hasText: "did not confirm the selected history" }).waitFor();
   } finally {
     await browser.close(); await gateway.stop(); await rm(root, { recursive: true, force: true });
   }

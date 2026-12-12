@@ -67,4 +67,6 @@ export interface RemoteHostEvent {
 }
 export const REMOTE_HOST_PROTOCOL = 1 as const;
 export const REMOTE_HOST_CAPABILITIES = ["full-studio-backend", "server-resource-allocation", "server-brain-storage", "events", "protocol-media", "client-file-dialogs"] as const;
+/** Optional: older hosts can still make full backups, but ignore the history argument. */
+export const REMOTE_HOST_HISTORY_OPT_OUT = "export-without-raw-history-v1";
 export const REMOTE_HOST_CLIENT_ARGUMENT = "--omni-remote-client";

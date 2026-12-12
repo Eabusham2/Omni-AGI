@@ -3,7 +3,7 @@ import { RemoteHostingService } from "../src/main/remoteHostingService";
 import { IPC } from "../src/shared/ipc";
 import { REMOTE_HOST_CAPABILITIES, type RemoteHostProfile } from "../src/shared/remoteHosting";
 
-function fixture() {
+function fixture(optionalCapabilities: string[] = []) {
   const profiles = new Map([1, 2].map(n => [String(n), { id: String(n), name: `Server ${n}`, endpoint: `https://host${n}.example`, revision: 1, hasCredential: true }]));
   const clients: any[] = [], views: any[] = [];
   const prepareCopy = vi.fn(async () => ({ path: "/inert/explicit-brain.omni", cleanup: vi.fn(async () => undefined) }));
@@ -11,7 +11,7 @@ function fixture() {
   const service = new RemoteHostingService({ profiles: source,
     createClient: (profile, importBundle) => {
       const client = { profile, importBundle, error: undefined as undefined | (() => void),
-        health: vi.fn(async () => ({ format: "omni-full-host", version: 1, protocolVersion: 1, appVersion: "2.0.0", hostName: profile.name, capabilities: [...REMOTE_HOST_CAPABILITIES] })),
+        health: vi.fn(async () => ({ format: "omni-full-host", version: 1, protocolVersion: 1, appVersion: "2.0.0", hostName: profile.name, capabilities: [...REMOTE_HOST_CAPABILITIES, ...optionalCapabilities] })),
         call: vi.fn(async (channel: string) => channel === IPC.brain.importFile ? { id: "server-copy" } : profile.id),
         events: vi.fn((_listener, options) => { client.error = options.onError; return vi.fn(); }),
         protocol: vi.fn(async () => new Response("inert")), close: vi.fn(), callWithFiles: vi.fn() };
@@ -39,6 +39,22 @@ describe("per-brain full-host ownership coordinator (inert)", () => {
       expect(JSON.stringify(view.context)).not.toContain("private-");
     }
     expect(f.prepareCopy).not.toHaveBeenCalled(); await f.service.close();
+  });
+  it("blocks a history opt-out before a legacy host can ignore it, without blocking normal backups", async () => {
+    const f = fixture(); await f.service.open({ hostId: "1" });
+    const id = f.views[0].id;
+    await expect(f.service.invoke(id, IPC.brain.export, ["saved", "origin", undefined, false])).rejects.toThrow(/update.*host/i);
+    expect(f.clients[0].call).not.toHaveBeenCalled();
+    await f.service.invoke(id, IPC.brain.export, ["saved", "current", undefined, true]);
+    await f.service.invoke(id, IPC.brain.export, ["saved", "current"]);
+    expect(f.clients[0].call).toHaveBeenCalledTimes(2);
+    await f.service.close();
+  });
+  it("sends the exact opt-out to a compatible host", async () => {
+    const f = fixture(["export-without-raw-history-v1"]); await f.service.open({ hostId: "1" });
+    await f.service.invoke(f.views[0].id, IPC.brain.export, ["saved", "origin", undefined, false]);
+    expect(f.clients[0].call).toHaveBeenCalledExactlyOnceWith(IPC.brain.export, ["saved", "origin", undefined, false]);
+    await f.service.close();
   });
   it("copies only after explicit request, uses the existing import operation, and retains source cleanup custody", async () => {
     const f = fixture(); await f.service.open({ hostId: "1", copyLocalBrainId: "local-brain", page: "rcc" }, 9);

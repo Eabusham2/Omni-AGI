@@ -72,7 +72,7 @@ import { requireAgentForkSettingsUpdate } from "./agentForkPolicy";
 import { createPortableWorkspaceFromIntent, type WithVerifiedPortableRuntime } from "./portableWorkspaceIpc";
 import { requireMcpRootCommand, selectMcpRootsFromIntent } from "./mcpRootsIntent";
 import type { FullMergeStartRequest } from "../shared/fullMerge";
-import { BRAIN_EXPORT_CONFIRMATION_DETAIL } from "../shared/brainExportDisclosure";
+import { brainExportConfirmation } from "../shared/brainExportDisclosure";
 import {
   EXPERIENCE_UPLOADS,
   isExperienceUploadKind,
@@ -1165,14 +1165,15 @@ export function registerIpcHandlers(dependencies: IpcDependencies): () => void {
       portable: portableWorkspace,
       brain: id => repository.get(id, false),
       withVerifiedRuntime: currentRemoteHostOutputInvocation() ? undefined : dependencies.portableUpdateRuntime,
-      confirm: async (name, updateVersion) => {
+      confirm: async (name, updateVersion, includeRawHistory) => {
         if (updateVersion && (await portableWorkspace.status()).state !== "ready") {
           throw new Error("Prepare and approve this portable workspace before creating an updated copy.");
         }
+        const history = brainExportConfirmation(includeRawHistory);
         return (await dialog.showMessageBox(senderWindow(event), {
           type: "warning", title: updateVersion ? `Create a portable copy with Omni ${updateVersion}?` : "Create a portable workspace?",
-          message: `Include the complete saved ${name} instance?`,
-          detail: BRAIN_EXPORT_CONFIRMATION_DETAIL + (updateVersion
+          message: `Create a portable copy of ${name}?\n${history.message}`,
+          detail: history.detail + (updateVersion
             ? "\n\nOmni will extract the verified update to a new workspace with the selected saved instance. Your current workspace stays unchanged."
             : "\n\nUse a packaged Omni app and choose a new output folder.") +
             " Device credentials and live grants are not transferred. Empty reservation capacity is planned on the destination drive, not shipped as padding.",
@@ -1200,8 +1201,10 @@ export function registerIpcHandlers(dependencies: IpcDependencies): () => void {
     event,
     id: string,
     mode: BrainExportMode = "current",
-    requestedOperationId?: string
+    requestedOperationId?: string,
+    requestedRawHistory?: unknown
   ) => {
+    const { includeRawHistory, message, detail } = brainExportConfirmation(requestedRawHistory);
     const brain = await repository.get(requireId(id));
     if (!["current", "origin", "private-archive", "referenced"].includes(mode)) {
       throw new Error("Invalid export mode.");
@@ -1209,8 +1212,8 @@ export function registerIpcHandlers(dependencies: IpcDependencies): () => void {
     const confirmation = await dialog.showMessageBox(senderWindow(event), {
       type: "warning",
       title: "Export saved mind?",
-      message: "This backup preserves private saved content without sanitizing it.",
-      detail: BRAIN_EXPORT_CONFIRMATION_DETAIL,
+      message,
+      detail,
       buttons: ["Cancel", "Export backup"],
       defaultId: 0,
       cancelId: 0,
@@ -1243,7 +1246,7 @@ export function registerIpcHandlers(dependencies: IpcDependencies): () => void {
         brain.id,
         destination,
         mode,
-        session.hooks,
+        { ...session.hooks, includeRawHistory },
         async () => {
           if (mode === "origin") return;
           const pausedMini = (mode === "current" || mode === "private-archive") &&
