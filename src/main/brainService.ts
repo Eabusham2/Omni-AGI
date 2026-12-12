@@ -63,6 +63,7 @@ import { completedChatToolObservationPayload, createChatToolObservation, type Ch
 import { bestWorkDeferredAgentArguments, isBestWorkDeferredAgent, issueBestWorkDeferredEffect,
   requireBestWorkDeferredDispatch, requireBestWorkDeferredEffect, retireBestWorkDeferredEffect, type BestWorkDeferredEffect } from "./bestWorkDeferredEffect";
 import { readWebImageActionEvidence } from "./webImageService";
+import { fetchBoundToAddresses } from "./boundHttpFetch";
 import type { WebImageSelection } from "../shared/webImages";
 import { CompletedActionEvidenceStore, actualTerminalToolOutcome, actionEvidenceFileHash, validateActionEvidenceReceipt,
   type CompletedActionEvidenceJob, type CompletedActionEvidenceReceipt } from "./completedActionEvidence";
@@ -3957,10 +3958,15 @@ const resolveRemoteHostname = async (hostname: string): Promise<string[]> =>
     (entry) => entry.address
   );
 
-export async function assertSafeRemoteUrl(
+interface SafeRemoteUrlResolution {
+  classification: SafeRemoteUrlClass;
+  addresses: readonly string[];
+}
+
+async function resolveSafeRemoteUrl(
   url: URL,
   options: SafeRemoteUrlOptions = {}
-): Promise<SafeRemoteUrlClass> {
+): Promise<SafeRemoteUrlResolution> {
   if (url.username || url.password) throw new Error("URLs containing credentials are not allowed.");
   if (!["http:", "https:"].includes(url.protocol)) {
     throw new Error("Remote URLs require HTTPS; local web learning allows loopback HTTP only.");
@@ -3979,23 +3985,36 @@ export async function assertSafeRemoteUrl(
       const addresses = await resolver(hostname);
       if (
         addresses.length === 0 ||
+        addresses.some((address) => isIP(normalizedAddress(address)) === 0) ||
         addresses.some((address) => !loopbackAddress(address))
       ) {
         throw new Error(
           "localhost must resolve exclusively to 127/8 or ::1 for local web learning."
         );
       }
+      return { classification: "loopback", addresses: addresses.map(normalizedAddress) };
     }
-    return "loopback";
+    return { classification: "loopback", addresses: [hostname] };
   }
   if (url.protocol !== "https:") {
     throw new Error("Remote URLs require HTTPS; only verified loopback sources may use HTTP.");
   }
-  const addresses = literal ? [hostname] : await resolver(hostname);
-  if (addresses.length === 0 || addresses.some((address) => privateAddress(address))) {
+  const addresses = (literal ? [hostname] : await resolver(hostname)).map(normalizedAddress);
+  if (
+    addresses.length === 0 ||
+    addresses.some((address) => isIP(address) === 0) ||
+    addresses.some((address) => privateAddress(address))
+  ) {
     throw new Error("Remote URL resolves to a private or reserved network address.");
   }
-  return "remote";
+  return { classification: "remote", addresses };
+}
+
+export async function assertSafeRemoteUrl(
+  url: URL,
+  options: SafeRemoteUrlOptions = {}
+): Promise<SafeRemoteUrlClass> {
+  return (await resolveSafeRemoteUrl(url, options)).classification;
 }
 
 export async function safeFetch(
@@ -4006,15 +4025,20 @@ export async function safeFetch(
     beforeRequest?: (url: URL) => Promise<void | (() => void)>;
     afterResponse?: (url: URL, response: Response) => Promise<void> | void;
     allowLoopback?: boolean;
+    /** Test-only seams; production always uses system DNS and the bound transport. */
+    resolveHostname?: SafeRemoteUrlOptions["resolveHostname"];
+    request?: typeof fetchBoundToAddresses;
   } = {}
 ): Promise<Response> {
   let current = initialUrl;
   let initialClass: SafeRemoteUrlClass | undefined;
   for (let redirect = 0; redirect <= maximumRedirects; redirect += 1) {
     init.signal?.throwIfAborted();
-    const currentClass = await assertSafeRemoteUrl(current, {
-      allowLoopback: hooks.allowLoopback
+    const resolution = await resolveSafeRemoteUrl(current, {
+      allowLoopback: hooks.allowLoopback,
+      resolveHostname: hooks.resolveHostname
     });
+    const currentClass = resolution.classification;
     initialClass ??= currentClass;
     if (initialClass === "remote" && currentClass === "loopback") {
       throw new Error("A remote URL redirect cannot target a loopback address.");
@@ -4023,7 +4047,11 @@ export async function safeFetch(
     let response: Response;
     try {
       init.signal?.throwIfAborted();
-      response = await fetch(current, { ...init, redirect: "manual" });
+      response = await (hooks.request ?? fetchBoundToAddresses)(
+        current,
+        { ...init, redirect: "manual" },
+        resolution.addresses
+      );
       await hooks.afterResponse?.(current, response);
     } finally {
       releaseRequest?.();

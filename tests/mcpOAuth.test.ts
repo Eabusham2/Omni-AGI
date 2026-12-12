@@ -51,8 +51,12 @@ describe("MCP account authorization", () => {
       if (url === "https://login.example/revoke") return new Response(null, { status: 200 });
       throw new Error(`Unexpected fixture endpoint ${url}`);
     });
-    const validateNetwork = vi.fn(async () => undefined);
-    const service = new McpOAuthService(secrets, { fetcher: fetcher as typeof fetch, validateNetwork,
+    const validateNetwork = vi.fn(async (_url: URL, _allowLoopback: boolean) => undefined);
+    const protectedFetch = async (url: URL, init: RequestInit, allowLoopback: boolean): Promise<Response> => {
+      await validateNetwork(url, allowLoopback);
+      return fetcher(url.href, init);
+    };
+    const service = new McpOAuthService(secrets, { protectedFetch, validateNetwork,
       openBrowser: async url => { opened.push(url); } }); services.push(service);
     const callback = async (params: Record<string, string> = {}): Promise<Response> => {
       const auth = new URL(opened.at(-1)!);
@@ -62,7 +66,7 @@ describe("MCP account authorization", () => {
       for (const [key, value] of Object.entries(params)) target.searchParams.set(key, value);
       return fetch(target);
     };
-    return { secrets, secretPath, service, opened, requests, fetcher, validateNetwork, callback };
+    return { secrets, secretPath, service, opened, requests, fetcher, validateNetwork, protectedFetch, callback };
   }
   it("finishes an actual loopback callback with PKCE/resource binding and secrets outside registry/model state", async () => {
     const f = fixture(); const allowed = vi.fn();
@@ -166,7 +170,8 @@ describe("MCP account authorization", () => {
     const brain = { registerExternalToolSchemas: vi.fn(), unregisterExternalToolSchemas: vi.fn(), learnStructuredExperience: vi.fn(async () => ({})),
       listToolPermissions: vi.fn(async () => permissions), setToolPermission: vi.fn(async (_brain: string, toolId: string, level: string) => { permissions.push({ toolId, level }); }) };
     const client = new McpClientService(join(root, "registry.json"), f.secrets, brain as never, f.fetcher as typeof fetch,
-      { validateNetwork: f.validateNetwork, openBrowser: async url => { f.opened.push(url); } });
+      { validateNetwork: f.validateNetwork, protectedFetch: f.protectedFetch,
+        openBrowser: async url => { f.opened.push(url); } });
     services.push(client); await client.initialize();
     await client.add({ brainId: "first", id: "coding", label: "Coding", transport: "http", url: "https://mcp.example/mcp", bearerToken: "stale-bearer" });
     expect((await client.authStatus("first", "coding")).state).toBe("required");
@@ -191,7 +196,8 @@ describe("MCP account authorization", () => {
     const brain = { registerExternalToolSchemas: vi.fn(), unregisterExternalToolSchemas: vi.fn(), learnStructuredExperience: vi.fn(),
       listToolPermissions: vi.fn(async () => []), setToolPermission: vi.fn() };
     const client = new McpClientService(join(root, "registry.json"), f.secrets, brain as never, f.fetcher as typeof fetch,
-      { validateNetwork: f.validateNetwork, openBrowser: async url => { f.opened.push(url); } });
+      { validateNetwork: f.validateNetwork, protectedFetch: f.protectedFetch,
+        openBrowser: async url => { f.opened.push(url); } });
     services.push(client); await client.initialize();
     await client.add({ brainId: "first", id: "coding", label: "Coding", transport: "http", url: "https://mcp.example/mcp", bearerToken: "original-bearer" });
     await client.authorize("first", "coding", { clientId: "client" });

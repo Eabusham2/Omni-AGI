@@ -129,9 +129,10 @@ describe("OAuth authorization identity without live accounts", () => {
   it("retains interactive and legacy identities through real refresh logic using only an inert credential double", async () => {
     for (const authorizationId of ["fixture-interactive-id", undefined]) {
       const f = fixture(); f.records.set(authKey, JSON.stringify({ ...credential(), authorizationId }));
-      const fetcher = vi.fn(async () => new Response(JSON.stringify({ token_type: "Bearer", access_token: "inert-new-access",
+      const fetcher = vi.fn(async (_url: string, _init: RequestInit) => new Response(JSON.stringify({ token_type: "Bearer", access_token: "inert-new-access",
         refresh_token: "inert-new-refresh", expires_in: 3600 }), { headers: { "content-type": "application/json" } }));
-      const service = new McpOAuthService(f.secrets as unknown as SecureSecretStore, { fetcher: fetcher as typeof fetch,
+      const service = new McpOAuthService(f.secrets as unknown as SecureSecretStore, {
+        protectedFetch: (url, init) => fetcher(url.href, init),
         validateNetwork: async () => undefined, openBrowser: async () => { throw new Error("Unexpected login"); } });
       const before = await service.authorizationIdentity("fixture");
       expect(await service.accessToken("fixture", "https://mcp.example/mcp", () => undefined)).toBe("inert-new-access");

@@ -1,6 +1,10 @@
+import dns from "node:dns";
+import { once } from "node:events";
 import { readFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo, Socket } from "node:net";
 import { resolve } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   assertSafeRemoteUrl,
   safeFetch
@@ -8,8 +12,28 @@ import {
 import { webLearningUrlAllowed } from "../src/renderer/src/remoteUrlPolicy";
 
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
+
+async function ipv4Endpoint() {
+  const received: { socket: Socket; method?: string; host?: string; body: string }[] = [];
+  const server = createServer(async (request, response) => {
+    let body = "";
+    for await (const chunk of request) body += chunk;
+    received.push({ socket: request.socket, method: request.method, host: request.headers.host, body });
+    if (request.url === "/drop") request.socket.destroy();
+    else response.end("ok");
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  onTestFinished(() => new Promise<void>((resolve) => {
+    server.close(() => resolve());
+    server.closeAllConnections();
+  }));
+  const { port } = server.address() as AddressInfo;
+  return { url: new URL(`http://localhost:${port}/`), received };
+}
 
 describe("remote and loopback web-learning URL policy", () => {
   it("admits only explicit 127/8, ::1, and safely resolved localhost over HTTP", async () => {
@@ -78,17 +102,15 @@ describe("remote and loopback web-learning URL policy", () => {
   });
 
   it("blocks remote redirects into loopback before issuing the second request", async () => {
-    const fetchMock = vi.fn(async () => new Response(null, {
+    const fetchMock = vi.fn(async (_url: URL, _init: RequestInit) => new Response(null, {
       status: 302,
       headers: { Location: "http://2130706433:41839/admin" }
     }));
-    vi.stubGlobal("fetch", fetchMock);
-
     await expect(safeFetch(
       new URL("https://93.184.216.34/start"),
       {},
       5,
-      { allowLoopback: true }
+      { allowLoopback: true, request: async (url, init) => fetchMock(url, init) }
     )).rejects.toThrow(/remote URL redirect cannot target a loopback/i);
     expect(fetchMock).toHaveBeenCalledOnce();
   });
@@ -100,17 +122,73 @@ describe("remote and loopback web-learning URL policy", () => {
         headers: { Location: "http://127.0.0.2:41839/final" }
       }))
       .mockResolvedValueOnce(new Response("local source", { status: 200 }));
-    vi.stubGlobal("fetch", fetchMock);
-
     const response = await safeFetch(
       new URL("http://127.0.0.1:41839/start"),
       {},
       5,
-      { allowLoopback: true }
+      { allowLoopback: true, request: async (url, init) => fetchMock(url, init) }
     );
     expect(response.status).toBe(200);
     await expect(response.text()).resolves.toBe("local source");
     expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("binds every redirect hop to the complete set approved by that hop's DNS decision", async () => {
+    const resolveHostname = vi.fn(async (hostname: string) =>
+      hostname === "first.example" ? ["93.184.216.34", "8.8.8.8"] : ["1.1.1.1"]);
+    const request = vi.fn(async (url: URL, _init: RequestInit, addresses: readonly string[]) =>
+      url.hostname === "first.example"
+        ? new Response(null, { status: 302, headers: { Location: "https://second.example/final" } })
+        : new Response(`${url.hostname} via ${addresses.join(",")}`, { status: 200 }));
+
+    const response = await safeFetch(new URL("https://first.example/start"), {}, 5, {
+      resolveHostname,
+      request
+    });
+
+    await expect(response.text()).resolves.toBe("second.example via 1.1.1.1");
+    expect(resolveHostname.mock.calls).toEqual([["first.example"], ["second.example"]]);
+    expect(request.mock.calls.map((call) => call[2])).toEqual([["93.184.216.34", "8.8.8.8"], ["1.1.1.1"]]);
+  });
+
+  it.each(["::1", "127.0.0.2"])("falls back from unreachable %s without re-resolving or repeating a POST", async (first) => {
+    const { url, received } = await ipv4Endpoint();
+    const resolveHostname = vi.fn(async () => [first, "127.0.0.1"]);
+    const lookup = vi.spyOn(dns, "lookup");
+    const response = await safeFetch(url, { method: "POST", body: "only once" }, 0, {
+      allowLoopback: true, resolveHostname
+    });
+    await expect(response.text()).resolves.toBe("ok");
+    expect(resolveHostname).toHaveBeenCalledOnce();
+    expect(lookup).not.toHaveBeenCalled();
+    expect(received).toMatchObject([{ method: "POST", host: url.host, body: "only once" }]);
+  });
+
+  it("never resubmits a POST when a connected peer closes without a response", async () => {
+    const { url, received } = await ipv4Endpoint();
+    await expect(safeFetch(new URL("/drop", url), { method: "POST", body: "once" }, 0, {
+      allowLoopback: true, resolveHostname: async () => ["127.0.0.1", "::1"]
+    })).rejects.toMatchObject({ code: "ECONNRESET" });
+    expect(received).toMatchObject([{ method: "POST", body: "once" }]);
+  });
+
+  it("reuses a socket only while the origin and approved address set match", async () => {
+    const { url, received } = await ipv4Endpoint();
+    for (const addresses of [["127.0.0.1"], ["127.0.0.1"], ["127.0.0.1", "::1"]]) {
+      const response = await safeFetch(url, {}, 0, { allowLoopback: true, resolveHostname: async () => addresses });
+      await response.text();
+    }
+    expect(received).toHaveLength(3);
+    expect(received[1]!.socket).toBe(received[0]!.socket);
+    expect(received[2]!.socket).not.toBe(received[0]!.socket);
+  });
+
+  it("rejects the entire DNS decision if any fallback address is private", async () => {
+    const request = vi.fn(async () => new Response("unexpected"));
+    await expect(safeFetch(new URL("https://mixed.example/"), {}, 0, {
+      resolveHostname: async () => ["93.184.216.34", "10.0.0.3"], request
+    })).rejects.toThrow(/private or reserved/i);
+    expect(request).not.toHaveBeenCalled();
   });
 
   it("keeps Build and Data URL affordances aligned with the main policy", () => {
