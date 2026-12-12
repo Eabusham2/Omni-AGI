@@ -118,6 +118,9 @@ def run_search_chat(brain, context, state, *, stream_callback=None, cancel_check
         # Transfer it only to the saved turn's live owner.
         defer_best_work_feedback(brain)
     refinement_pass = state.get("refinementPass", 0)
+    legacy_loop = restored is not None and "refinementPass" not in restored.scheduler
+    if restored is not None and not legacy_loop and restored.scheduler["refinementPass"] != refinement_pass:
+        raise ValueError("resumed Best Work changed its refinement pass")
     prior_finalists = state.get("bestWorkFinalists", ())
     episode_id = best_work_episode_id(turn_id, "reply", refinement_pass)
     prior_admissions = state.get("directionAdmissions", 0)
@@ -180,7 +183,7 @@ def run_search_chat(brain, context, state, *, stream_callback=None, cancel_check
 
     def start(specification, saved=None, *, retry=None):
         nonlocal private_cohort_opened
-        layer_loop = best_work_layer_loop_policy(brain.decoder, specification)
+        layer_loop = best_work_layer_loop_policy(brain.decoder, specification, refinement_pass, legacy=legacy_loop)
         if saved is not None and saved["metadata"].get("layerLoop") != layer_loop:
             raise ValueError("resumed Best Work changed its original middle-layer policy")
         # Branch setup is bounded independently of response length. The actual
@@ -339,6 +342,7 @@ def run_search_chat(brain, context, state, *, stream_callback=None, cancel_check
             "entropy": sum(entropies) / len(entropies) if entropies else 0., "backend": "mutable-omni-decoder",
             "initialActions": metadata["initial"], "activityActions": list(metadata["ledger"].actions.values()),
             "initialMemoryBias": metadata["initialMemoryBias"], "layerLoop": metadata["layerLoop"],
+            "layerLoopPass": refinement_pass, "legacyLayerLoop": legacy_loop,
             "layerLoopEvidence": session.layer_loop_evidence() if metadata["layerLoop"] else None,
             "activityOrganic": metadata["organic"],
             "text": brain.tokenizer.decode(tensor[0, prompt.shape[1]:].detach().cpu().tolist()),
@@ -452,6 +456,8 @@ def run_search_chat(brain, context, state, *, stream_callback=None, cancel_check
             restore_training = lambda: brain.decoder.train(context["decoder_training_before_generation"])
             suspension_slot = paused_retirement.hold(paused, restore_training)
             try:
+                if not legacy_loop:
+                    paused.scheduler["refinementPass"] = refinement_pass
                 cursor = NativeSearchCursor(prompt, paused.scheduler, paused.branches)
                 cursor.hold_releases(paused.releases)
                 paused.releases.clear()
@@ -608,6 +614,15 @@ def run_search_chat(brain, context, state, *, stream_callback=None, cancel_check
             proposed = [action for action in proposed if action.get("kind") != "ponder"] + [state["nativePonderAction"]]
     context["selected_branch"] = selected_position
     selected = context["candidates"][context["selected_branch"]]
+    if "layerLoopPass" in selected:
+        # A previous round can win after revision or synthesis. Recheck its
+        # own identity before publishing any tokens or dispatching an action.
+        from .best_work import BranchSpec
+        spec = BranchSpec(selected["index"], selected["seed"], selected["temperature"], selected["ordinary"])
+        if selected.get("layerLoop") != best_work_layer_loop_policy(
+                brain.decoder, spec, selected["layerLoopPass"], legacy=selected["legacyLayerLoop"]):
+            raise ValueError("selected Best Work changed its original middle-layer policy")
+        context["best_work_trace"]["selectedLayerLoopPass"] = selected["layerLoopPass"]
     context["generated"], context["entropies"] = selected["tensor"], selected["entropies"]
     if not private_steered and not private_quiet: brain.decoder.last_generation_stop_reason = selected.get("nativeStopReason", "unknown")
     context["proposed_actions"] = list(canonical.actions.values()) if private_steered or private_quiet else list(selected["activityActions"])

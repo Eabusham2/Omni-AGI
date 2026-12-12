@@ -11,7 +11,7 @@ import unittest
 from contextlib import nullcontext
 from pathlib import Path
 from omni_core.acceleration import acceleration_enabled, acceleration_scope
-from omni_core.best_work import (BestWorkRetirement, BestWorkSearchPaused as Paused, best_work_context_slots,
+from omni_core.best_work import (BranchSpec, BestWorkRetirement, BestWorkSearchPaused as Paused, best_work_context_slots,
     close_frozen_search_session, run_best_work, select_candidate)
 from omni_core.best_work_cleanup import (BestWorkCleanupPending, close_best_work_boundary, keep_best_work_retirement,
     pending_best_work_retirements, retry_best_work_retirements)
@@ -23,6 +23,7 @@ from omni_core.best_work_boundary import (PrivateEffectBoundary, SelectedEffectB
 from omni_core.best_work_round import advance_staged_round
 from omni_core.best_work_feedback import defer_best_work_feedback, has_pending_best_work_feedback
 from omni_core.best_work_synthesis import best_work_synthesis_cue
+from omni_core.best_work_layer_loop import best_work_layer_loop_policy
 from omni_core.chat_branch_steering import (BranchSteeringEpisode, DirectionSweep, attach_selected_directions,
     begin_branch_steering, bind_branch_steering, checked_retained_broadcasts)
 
@@ -112,7 +113,7 @@ class Fixture:
         def reserve(_size, _purpose): return types.SimpleNamespace(release=lambda: self.releases.append(1))
         brain.resource_policy = types.SimpleNamespace(reserve_ram=reserve)
         brain.executors = []
-        brain.decoder = types.SimpleNamespace(_modules={}, sessions=[], last_generation_stop_reason="learned-boundary",
+        brain.decoder = types.SimpleNamespace(_modules={}, blocks=range(4), sessions=[], last_generation_stop_reason="learned-boundary",
             modules=lambda: (), train=lambda value: setattr(brain, "training", value))
         def generate(_prompt, **options):
             self.dispatched.append(options)
@@ -172,9 +173,7 @@ class Fixture:
             "has_standard_learning_owners": lambda _decoder: False,
             "take_standard_contribution": lambda _tensor: None,
             "emit_registered_action": lambda callback, action: callback("action", action), "ChatGenerationCancelled": RuntimeError,
-            "best_work_layer_loop_policy": lambda _decoder, specification: None if specification.ordinary else {
-                "version": 1, "method": "anchored-euler", "steps": 2, "width": 4,
-                "anchor": .5, "cache": "first", "integrationTime": 1}}
+            "BranchSpec": BranchSpec, "best_work_layer_loop_policy": best_work_layer_loop_policy}
         self.run = coordinator(self.scope)
         self.scope["run_search_chat"] = self.run
     def search(self, **options):
@@ -457,6 +456,8 @@ class BestWorkChatIntegrationTests(unittest.TestCase):
 
                 def generate(_prompt, **options):
                     self.assertEqual(len(search_options), 3, "published before private contenders finished")
+                    self.assertEqual(options.get("layer_loop"),
+                        case.brain.decoder.sessions[winning_index].options.get("layer_loop"))
                     token = options["memory_bias"].values[0]
                     options["token_callback"](Tensor([token]), 0, .2)
                     published.append(token)
@@ -465,6 +466,12 @@ class BestWorkChatIntegrationTests(unittest.TestCase):
                 case.scope["run_best_work"], case.brain.decoder.generate = search, generate
                 result = case.call(stream_callback=lambda *_args: None)
                 self.assertEqual(published, [winning_index + 7])
+                self.assertEqual(result["best_work_trace"]["selectedLayerLoopPass"], winning_index + 1)
+                first, revision, synthesis = case.brain.decoder.sessions
+                self.assertNotIn("layer_loop", first.options)
+                for private in (revision, synthesis):
+                    self.assertEqual(private.options["layer_loop"]["method"], "anchored-midpoint")
+                    self.assertEqual(private.options["layer_loop"]["steps"], 2)
                 self.assertEqual(result["candidates"][result["selected_branch"]]["text"], answers[winning_index])
                 self.assertEqual(search_options[2]["normalized_entropy"], 0.)
                 self.assertIn(answers[0], encoded[-1]); self.assertIn(answers[1], encoded[-1])
@@ -513,6 +520,8 @@ class BestWorkChatIntegrationTests(unittest.TestCase):
         self.assertEqual(case.call(stream_callback=lambda *_args: None, suspend_callback=case.save), {"suspended": True})
         self.assertEqual(case.dispatched, [])
         values, cursor, continuation = case.saves[0]
+        self.assertEqual(cursor.scheduler["refinementPass"], 2)
+        self.assertEqual(cursor.branches[0]["metadata"]["layerLoop"]["method"], "anchored-midpoint")
         resumed = case.run(case.brain, values, continuation["state"], restored=cursor, stream_callback=lambda *_args: None)
         self.assertEqual(resumed["best_work_trace"]["refinementWinner"], "original")
         self.assertEqual(len(case.dispatched), 1)
@@ -790,6 +799,34 @@ class BestWorkChatIntegrationTests(unittest.TestCase):
         self.assertEqual(result["candidates"][0]["layerLoopEvidence"], {
             "scope": "private-candidate", "owners": {"regions.0.decoder": {"windows": 1}}, "correctnessProven": False})
         self.assertEqual(len(fixture.dispatched), 1)
+
+    def test_wrong_winner_policy_is_refused_before_visible_replay(self):
+        case = Fixture()
+        case.branch_index = 1
+        def search(**options):
+            result = case.search(**options)
+            result["candidates"][0]["layerLoop"] = None
+            return result
+        case.scope["run_best_work"] = search
+        published = []
+        with self.assertRaisesRegex(ValueError, "middle-layer policy"):
+            case.call(stream_callback=lambda *event: published.append(event))
+        self.assertEqual((published, case.dispatched), ([], []))
+
+    def test_old_suspended_search_keeps_euler_even_when_shallow_policy_changed(self):
+        for depth in (3, 6):
+            case = Fixture()
+            case.branch_index, case.pause = 1, True
+            case.brain.decoder.blocks = range(depth)
+            case.call(suspend_callback=case.save)
+            context, cursor, continuation = case.saves[0]
+            cursor.scheduler.pop("refinementPass")
+            legacy = best_work_layer_loop_policy(case.brain.decoder, BranchSpec(1, 7, .65), legacy=True)
+            cursor.branches[0]["metadata"]["layerLoop"] = legacy
+            case.pause = False
+            case.run(case.brain, context, continuation["state"], restored=cursor, stream_callback=lambda *_args: None)
+            self.assertEqual(case.dispatched[0].get("layer_loop"), legacy)
+            self.assertEqual(legacy is None, depth == 3)
 
     def test_looped_search_policy_survives_private_pause_and_restore(self):
         first = Fixture(); first.pause = True; first.branch_index = 1

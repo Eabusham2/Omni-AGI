@@ -1,23 +1,27 @@
-"""Same-brain search alternatives, never a replacement for the ordinary branch."""
+"""Request-local Best Work refinement; ordinary chat never enters this policy."""
 from __future__ import annotations
 
 from .residual_loop import decoder_layer_loop_policy
 
 
-def best_work_layer_loop_policy(decoder, specification):
-    """Keep ordinary/even branches intact; refine odd exploratory branches.
+def requested_layer_loop_policy(index, ordinary, refinement_pass=1, *, legacy=False):
+    """Keep the initial baseline and alternating unlooped alternatives.
 
-    Existing entropy and resource admission still decide how many candidates
-    exist. A shallow native decoder without a genuine middle window is not
-    relabeled as looped. There is no additional learned model or weight set.
+    Revision and synthesis are new, privately conditioned attempts. Their
+    primary candidate needs refinement even when it is the only candidate.
     """
-    if (type(specification.index) is not int or not 0 <= specification.index <= 16
-            or type(specification.ordinary) is not bool
-            or specification.ordinary != (specification.index == 0)):
+    if (type(index) is not int or not 0 <= index <= 16 or type(ordinary) is not bool
+            or ordinary != (index == 0) or type(refinement_pass) is not int or not 0 <= refinement_pass <= 3):
         raise ValueError("Best Work loop policy lost its branch identity")
-    if specification.ordinary or specification.index % 2 == 0:
+    if index % 2 == 0 and not (ordinary and not legacy and refinement_pass in (2, 3)):
         return None
-    return decoder_layer_loop_policy(decoder, {
-        "version": 1, "method": "anchored-euler", "steps": 2, "width": 4,
+    return {
+        "version": 1 if legacy else 2, "method": "anchored-euler" if legacy else "anchored-midpoint",
+        "steps": 2, "width": 4,
         "anchor": .5, "cache": "first", "integrationTime": 1,
-    })
+    }
+
+
+def best_work_layer_loop_policy(decoder, specification, refinement_pass=1, *, legacy=False):
+    return decoder_layer_loop_policy(decoder, requested_layer_loop_policy(
+        specification.index, specification.ordinary, refinement_pass, legacy=legacy))

@@ -6809,8 +6809,11 @@ class OmniDecoder(GenerationMetadataOwner, nn.Module):
                     staged_target, stage_eligible = None, False
                     if connected_standard:
                         from .standard_connected_runtime import invocation_activity
-                        invocation_activity(self).prepare(window, generated_length=int(generated.shape[1]),
-                            window_start=window_start, exact_count=exact_count, exact_proof=exact_context_proof, cue=memory_bias)
+                        # The regional tape must be sealed under the exact same
+                        # layer policy as the private forward and winner replay.
+                        with layer_loop_scope(layer_loop) if layer_loop is not None else nullcontext():
+                            invocation_activity(self).prepare(window, generated_length=int(generated.shape[1]),
+                                window_start=window_start, exact_count=exact_count, exact_proof=exact_context_proof, cue=memory_bias)
                     if "standard_regional" in self._modules:
                         from .standard_regional_generation import invocation_activity
                         stage_boundary = ((staged_pricing is not None or staged_calibration is not None)

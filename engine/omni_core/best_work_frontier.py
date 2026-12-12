@@ -8,6 +8,14 @@ import torch
 from .generation_cursor import NativeGenerationCursor
 from .generation_invocation import close_generation_snapshot
 from .best_work import close_frozen_search_session
+from .best_work_layer_loop import requested_layer_loop_policy
+from .residual_loop import decoder_layer_loop_policy, validate_layer_loop_policy
+
+
+def _check_loop_report(report, policy):
+    if report is not None and (type(report) is not dict or policy is None
+            or validate_layer_loop_policy(report.get("policy")) != policy):
+        raise ValueError("search branch middle-layer report differs from its policy")
 
 
 class NativeSearchSuspended(Exception):
@@ -30,7 +38,7 @@ class NativeSearchCursor:
     @property
     def emission_start(self): return self.input_length
 
-    def validate(self):
+    def validate(self, *, decoder=None):
         if (not isinstance(self.prompt, torch.Tensor) or self.prompt.ndim != 2 or self.prompt.shape[0] != 1
                 or self.prompt.shape[1] < 1 or self.prompt.dtype != torch.long
                 or type(self.scheduler) is not dict or self.scheduler.get("format") != "omni-best-work-scheduler"
@@ -41,7 +49,11 @@ class NativeSearchCursor:
         fields = {"format", "version", "seed", "ordinaryTemperature", "normalizedEntropy", "explorationBudget",
             "desired", "nextIndex", "rounds", "admissionPaused", "exploredTemperatures", "completed", "failures",
             "earlyStopped", "roundEvents", "roundStarted", "execution"}
-        if set(state) != fields:
+        legacy = "refinementPass" not in state
+        refinement_pass = state.get("refinementPass", 0)
+        if not legacy:
+            fields.add("refinementPass")
+        if set(state) != fields or type(refinement_pass) is not int or refinement_pass not in (0, 1, 2, 3):
             raise ValueError("native search scheduler contains unknown or missing state")
         if (type(state["seed"]) is not int or type(state["explorationBudget"]) is not int
                 or not 1 <= state["explorationBudget"] <= 16 or type(state["desired"]) is not int
@@ -54,6 +66,18 @@ class NativeSearchCursor:
                 or any(type(state[key]) is not list for key in ("completed", "failures", "earlyStopped", "exploredTemperatures"))
                 or any(type(value) not in {int, float} or not .2 <= value <= .95 for value in state["exploredTemperatures"])):
             raise ValueError("native search scheduler counters or sampling policy changed")
+        def checked_policy(spec, metadata):
+            policy = validate_layer_loop_policy(metadata.get("layerLoop"))
+            requested = requested_layer_loop_policy(spec["index"], spec.get("ordinary", spec["index"] == 0),
+                refinement_pass, legacy=legacy)
+            # A shallow decoder can legitimately omit a requested loop. The
+            # codec lacks the decoder; require an exact match before rebinding.
+            if decoder is not None:
+                requested = decoder_layer_loop_policy(decoder, requested)
+            if (decoder is not None or policy is not None) and policy != requested:
+                raise ValueError("search branch middle-layer policy differs from its pass or decoder")
+            return policy
+
         covered = []
         for row in self.branches:
             if type(row) is not dict or set(row) != {"spec", "session", "metadata"}:
@@ -72,6 +96,14 @@ class NativeSearchCursor:
                     or type(session["done"]) is not bool or type(row["metadata"]) is not dict):
                 raise ValueError("native search branch identity or activity is invalid")
             cursor = session["cursor"]
+            policy = checked_policy(spec, row["metadata"])
+            # Only looped sessions reset nested owners' counters on startup.
+            # Unlooped branches may still hold unrelated regional diagnostics.
+            if policy is not None:
+                for owner in session["invocation"].values():
+                    if type(owner) is not dict:
+                        raise ValueError("search branch lost its private invocation metadata")
+                    _check_loop_report(owner.get("last_generation_layer_loop"), policy)
             if "standardContribution" in session:
                 from .standard_regional_eligibility import SNAPSHOT_FORMAT
                 contribution = session["standardContribution"]
@@ -93,15 +125,23 @@ class NativeSearchCursor:
                     raise ValueError("unfinished search branch lost its exact generation cursor")
                 if cursor.options.get("seed") != spec["seed"] or cursor.options.get("temperature") != spec["temperature"]:
                     raise ValueError("search branch sampling differs from its private cursor")
-                if (cursor.options.get("layer_loop") != row["metadata"].get("layerLoop")
-                        or spec["ordinary"] and cursor.options.get("layer_loop") is not None):
+                if validate_layer_loop_policy(cursor.options.get("layer_loop")) != policy:
                     raise ValueError("search branch middle-layer policy differs from its private cursor")
+                _check_loop_report(cursor.metadata.get("last_generation_layer_loop"), policy)
                 cursor.validate(self.prompt, cursor.options)
             covered.append(spec["index"])
         for key in ("completed", "failures"):
             for row in state[key]:
                 if type(row) is not dict or type(row.get("index")) is not int:
                     raise ValueError("native search finished branch identity is invalid")
+                if key == "completed":
+                    policy = checked_policy(row, row)
+                    evidence = row.get("layerLoopEvidence")
+                    if evidence is not None:
+                        if type(evidence) is not dict or type(evidence.get("owners")) is not dict or policy is None:
+                            raise ValueError("search candidate has invalid middle-layer evidence")
+                        for report in evidence["owners"].values():
+                            _check_loop_report(report, policy)
                 covered.append(row["index"])
         covered.extend(state["earlyStopped"])
         if any(type(index) is not int for index in covered) or sorted(covered) != list(range(state["nextIndex"])):
@@ -127,7 +167,7 @@ class NativeSearchCursor:
             for row in self.branches if row["session"]["cursor"] is not None)])
 
     def bind_verified_cache(self, decoder):
-        self.validate()
+        self.validate(decoder=decoder)
         if self.minimum_context_tokens() > decoder.config.max_seq_len:
             raise ValueError("native search continuation exceeds its selected working context")
         for row in self.branches:

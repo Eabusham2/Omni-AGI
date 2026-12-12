@@ -223,25 +223,32 @@ Syntax, cache and ownership fixtures do not establish learned language quality.
 
 ## Best Work middle layer refinement
 
-Best Work keeps its ordinary response branch and unlooped comparison branches.
-Alternating exploratory branches can reuse a contiguous middle window of four
-existing decoder layers, or three when needed to retain a layer before and
-after the window. Shallower decoders keep their original path. Connected brains
-use their actual regional depth and exchange order, not the flattened map of
-borrowed layers. No second model or new learned weights are introduced.
+Best Work keeps its initial ordinary response and alternate unlooped drafts.
+Odd-numbered exploratory branches reuse the same decoder layers twice per
+token. The primary revision and synthesis candidates also do this, even when
+they run alone. These stages are optional: they still depend on the original
+comparison, resource admission and action boundaries. The branch count does
+not control the number of evaluations.
 
-Refinement uses two damped substeps with total integration time one, then blends
-the result equally with the window's original output. This is an anchored
-Runge–Kutta-style update, not repeated undamped application or classical RK4.
-Only activations are refined; learned parameters are read-only. Each evaluation
+Mini, Basic, Standard and Ultra reuse up to four middle layers, preserving
+the outer layers where possible. A one- or two-layer stack reuses its first
+layer. Connected brains use their regional depths and exchange order;
+nested-only parents do not loop an empty exchange. No extra model or weights
+are created.
+
+For input `h` and shared window `F`, the first output is `a = F(h)`. Evaluate
+the same window again at `m = h + (a - h)/2`. The result is the equal blend
+of `a` and the midpoint correction `h + (F(m) - m)`. This refines hidden
+activations without training or sampling an intermediate token. Each evaluation
 sees genuine previous-token context through private copy-on-write cache state.
 Only the first evaluation's canonical KV is retained, once per layer/token.
 Nonfinite later refinement returns the finite anchor and records that fallback;
 an invalid first anchor, cancellation or execution error does not become a
 fabricated successful candidate.
 
-The branch policy follows private workers, selection, visible replay and exact
-resume. Completed candidate records include loop evidence from all reporting
+The winning draft carries its own pass and loop policy into visible replay,
+even if an earlier draft wins. Older compatible suspended searches keep their
+original Euler policy. Completed candidate records include loop evidence from all reporting
 regions. Looped candidates require additional compute and resource admission;
 their correctness or reasoning advantage is not implied by likelihood or
 agreement. Numeric and source checks do not establish trained-model gains.

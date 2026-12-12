@@ -301,6 +301,7 @@ class Harness:
             "ordered_fresh_standard_prefix_cohorts": lambda *_args, **_kwargs: self.prefix_groups,
             "perf_counter_ns": lambda: self.clock,
             "connected_standard_routes": lambda decoder: getattr(decoder, "_test_connected_routes", ()),
+            "has_cortical_runtime": lambda decoder: hasattr(decoder, "_ultra_native_cortical_registry"),
             "requires_serial_standard_fence": lambda decoder: getattr(decoder, "standard_owner_lane", False),
             "standard_cohort_eligible": lambda brain: False,
             "optional_storage_execution": lambda device: device.split(":", 1)[0] in {"npu", "tpu", "lpu", "xpu"},
@@ -622,7 +623,7 @@ class BestWorkWaveQualificationContracts(unittest.TestCase):
         self.assertEqual([row.layer_loop for row in h.requests if not row.original], [None, policy] * 6)
         prior = h.recorder._sequence
         changed = h.make(20, position=11)
-        changed[1].layer_loop = {**policy, "width": 3}
+        changed[1].layer_loop = {**policy, "version": 2, "method": "anchored-midpoint"}
         result = h.executor(changed)
         self.assertTrue(result["freshEqualityMeasured"])
         self.assertEqual(h.recorder._sequence, prior + 6)

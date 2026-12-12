@@ -841,7 +841,7 @@ class ConnectedOmniDecoder(OmniDecoder):
         depths = [len(region.decoder.blocks) if not isinstance(region.decoder, ConnectedOmniDecoder) else 0 for region in self.regions]
         maximum_depth = max((count for region, count in zip(self.regions, depths)
             if not isinstance(region.decoder, ConnectedOmniDecoder)), default=1)
-        if loop_policy is not None and resolve_layer_loop_window(maximum_depth, loop_policy) is not None:
+        if loop_policy is not None and any(depths) and resolve_layer_loop_window(maximum_depth, loop_policy) is not None:
             def apply_depth(value, depth, slots):
                 updated = []
                 for index, (region, part) in enumerate(zip(self.regions, value.split(self.widths, -1))):
@@ -939,7 +939,7 @@ class ConnectedOmniDecoder(OmniDecoder):
         depths = [len(region.decoder.blocks) if not isinstance(region.decoder, ConnectedOmniDecoder) else 0 for region in self.regions]
         maximum_depth = max((count for region, count in zip(self.regions, depths)
             if not isinstance(region.decoder, ConnectedOmniDecoder)), default=1)
-        local_loop = loop_policy is not None and resolve_layer_loop_window(maximum_depth, loop_policy) is not None
+        local_loop = loop_policy is not None and any(depths) and resolve_layer_loop_window(maximum_depth, loop_policy) is not None
         ultra_cortical = hasattr(self, "_ultra_native_cortical_registry")
         standard_readouts = {}
         try:

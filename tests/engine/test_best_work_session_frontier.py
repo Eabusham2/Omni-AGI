@@ -18,6 +18,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 
 CORE = (Path(__file__).resolve().parents[2] / "engine") / "omni_core"
@@ -78,17 +79,24 @@ FRAME = {"ContextVar": ContextVar, "contextmanager": contextmanager}
 declarations("generation_invocation.py", FRAME)
 CURSOR = {"dataclass": dataclass, "torch": TORCH, "math": math}
 declarations("generation_cursor.py", CURSOR, {"NativeGenerationCursor", "NativeGenerationSuspended"})
+CURSOR["__package__"] = "_frontier_test"
 Cursor, Suspended = CURSOR["NativeGenerationCursor"], CURSOR["NativeGenerationSuspended"]
 CONTROL = {"torch": TORCH, "nullcontext": nullcontext, "NativeGenerationSuspended": Suspended,
     **{name: FRAME[name] for name in ("GenerationInvocation", "GenerationMetadataOwner", "GENERATION_FIELDS")}}
 declarations("cooperative_generation.py", CONTROL)
+CONTROL["__package__"] = "_frontier_test"
 Session = CONTROL["CooperativeNativeGeneration"]
-FRONTIER = {"dataclass": dataclass, "torch": TORCH, "math": math, "NativeGenerationCursor": Cursor}
+FRONTIER = {"dataclass": dataclass, "torch": TORCH, "math": math, "NativeGenerationCursor": Cursor,
+    "close_generation_snapshot": FRAME["close_generation_snapshot"],
+    "ContextVar": ContextVar, "contextmanager": contextmanager}
+declarations("best_work.py", FRONTIER, {"close_frozen_search_session"})
+declarations("residual_loop.py", FRONTIER)
+declarations("best_work_layer_loop.py", FRONTIER, {"requested_layer_loop_policy"})
 declarations("best_work_frontier.py", FRONTIER)
 SearchCursor = FRONTIER["NativeSearchCursor"]
 
 GENERATOR = next(node for node in ast.walk(source_tree("model.py"))
-    if isinstance(node, ast.FunctionDef) and node.name == "_generate_scoped_iter")
+    if isinstance(node, ast.FunctionDef) and node.name == "_generate_scoped_iter_impl")
 RESUME = next(node for node in GENERATOR.body if isinstance(node, ast.If)
     and ast.unparse(node.test) == "resume_cursor is not None")
 PRE_FORWARD = next(node for node in ast.walk(GENERATOR) if isinstance(node, ast.If)
@@ -133,6 +141,7 @@ class Decoder(Owner):
     """Not a model: only exact production control handoff blocks execute."""
     def __init__(self, mode="pre-forward"):
         self.config = SimpleNamespace(max_seq_len=16)
+        self._modules = {}
         self.region = Owner()
         self.last_generation_stop_reason = "public-root"
         self.last_generation_observations = [{"public": [1]}]
@@ -152,7 +161,8 @@ class Decoder(Owner):
             "generator": self.random, "text_boundaries": None, "last_text_boundary": 3,
             "emission_start": 2, "token_budget": 4, "resumed_conditioning": {"owned": "binding"},
             "window_start": 0, "exact_context_tokens": None, "exact_context_proof": None,
-            "sampling_options": {"seed": options["seed"], "temperature": options["temperature"],
+            "connected_standard": False, "acceleration_enabled": lambda: False, "_DecoderInferenceCache": Lease,
+            "sampling_options": {"seed": options["seed"], "temperature": options["temperature"], "token_budget": 4,
                 "context_capacity": 16}, "NativeGenerationCursor": Cursor,
             "NativeGenerationSuspended": Suspended, "_frontier_owner": options.get("_frontier_owner"),
             "_cache_owner": options["_cache_owner"]}
@@ -207,6 +217,13 @@ def scheduler():
 
 
 class BestWorkSessionFrontierTests(unittest.TestCase):
+    def setUp(self):
+        routes = patch.dict(sys.modules, {
+            "_frontier_test.standard_connected_runtime": SimpleNamespace(connected_standard_routes=lambda _: ()),
+            "_frontier_test.standard_connected_learning": SimpleNamespace(has_standard_learning_owners=lambda _: False)})
+        routes.start()
+        self.addCleanup(routes.stop)
+
     def test_queued_pre_forward_freezes_exact_cursor_without_execution(self):
         decoder = Decoder()
         session = new_session(decoder)
@@ -222,7 +239,8 @@ class BestWorkSessionFrontierTests(unittest.TestCase):
         self.assertEqual(decoder.entered, 1)
         self.assertTrue(session.closed)
         self.assertTrue(decoder.request.closed)
-        self.assertIs(session.freeze()["cursor"], cursor)
+        with self.assertRaisesRegex(RuntimeError, "second copy"):
+            session.freeze()
         cursor.close()
         self.assertEqual(decoder.cache.releases, 1)
 

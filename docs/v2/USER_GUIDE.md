@@ -248,7 +248,11 @@ Best Work can also run when a reply enters or leaves Ponder. Private drafts
 stop at proposed actions; only the selected work can send an action through
 the usual permission checks. When the brain needs a tool result, it can then
 continue with the actual result. A completed answer can get another private
-refinement pass when the first comparison isn't decisive. Best Work can use
+refinement pass when the first comparison isn't decisive. The original,
+revision and an optional synthesis can compete for the final reply. Alternate
+drafts and the main revision and synthesis candidates reuse existing layers
+twice to refine each token internally. The number of branches does not change
+that depth. Ordinary chat keeps its usual path. Best Work can use
 more time and memory and does not guarantee a correct answer. Change the
 setting between replies.
 

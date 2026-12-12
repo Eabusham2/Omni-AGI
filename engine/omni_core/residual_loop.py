@@ -1,4 +1,4 @@
-"""Training-free, block-mode anchored Euler refinement of a middle window.
+"""Training-free, block-mode refinement of a shared decoder window.
 
 Equations 13–16 of https://arxiv.org/html/2605.23872v1 motivate the
 normalized-time update. This is a bounded token-frontier/cache-first adaptation,
@@ -19,13 +19,14 @@ _FIELDS = ("version", "method", "steps", "width", "anchor", "cache", "integratio
 def validate_layer_loop_policy(value):
     if value is None: return None
     if (type(value) is not dict or set(value) != set(_FIELDS)
-            or type(value["version"]) is not int or value["version"] != 1
-            or value["method"] != "anchored-euler" or value["cache"] != "first"
+            or type(value["version"]) is not int or (value["version"], value["method"]) not in
+                ((1, "anchored-euler"), (2, "anchored-midpoint")) or value["cache"] != "first"
             or type(value["steps"]) is not int or value["steps"] not in (2, 3)
             or type(value["width"]) is not int or value["width"] not in (3, 4)
             or type(value["anchor"]) not in (int, float) or not math.isfinite(value["anchor"])
             or not 0 <= value["anchor"] <= 1
-            or type(value["integrationTime"]) is not int or value["integrationTime"] != 1):
+            or type(value["integrationTime"]) is not int or value["integrationTime"] != 1
+            or value["version"] == 2 and (value["steps"] != 2 or value["anchor"] != .5 or value["width"] != 4)):
         raise ValueError("invalid immutable middle-layer loop policy")
     return {key: float(value[key]) if key == "anchor" else value[key] for key in _FIELDS}
 
@@ -66,8 +67,15 @@ def resolve_layer_loop_window(depth, policy=None):
     policy = current_layer_loop_policy() if policy is None else validate_layer_loop_policy(policy)
     if type(depth) is not int or depth < 0: raise ValueError("loop depth must be a nonnegative integer")
     if policy is None: return None
-    width = min(policy["width"], depth - 2)
-    if width < 3: return None
+    if policy["version"] == 1:
+        # Paused Euler candidates must keep their original depth and arithmetic.
+        width = min(policy["width"], depth - 2)
+        if width < 3: return None
+    else:
+        if depth == 0: return None
+        # Leave both outer layers alone where possible. At depth two keep
+        # the last layer as readout; at depth one reuse the sole real block.
+        width = min(policy["width"], max(1, depth - 2))
     start = (depth - width) // 2
     return start, start + width
 
@@ -107,6 +115,29 @@ def anchored_euler(value, evaluate, *, steps, anchor, finite, cancelled):
     result = current if anchor == 0 else anchor * first + (1.0 - anchor) * current
     if not finite(result): return fallback("nonfinite-anchor-combination", steps)
     return result, {"evaluations": steps, "dampedSubsteps": completed, "fallback": None}
+
+
+def anchored_midpoint(value, evaluate, *, finite, cancelled):
+    """Two evaluations of the same block F; integrate its residual F(h) - h.
+
+    The second evaluation sees the first half-update. Correct from the
+    original input (not another half Euler step), then blend equally with
+    the original block output. The first pass alone owns the lasting KV.
+    """
+    cancelled()
+    first = evaluate(value, 0)
+    if not finite(first): raise FloatingPointError("first loop anchor is nonfinite")
+    middle = value + (first - value) * .5
+    if not finite(middle):
+        return first, {"evaluations": 1, "fallback": "nonfinite-midpoint"}
+    cancelled()
+    second = evaluate(middle, 1)
+    cancelled()
+    corrected = value + (second - middle)
+    refined = .5 * first + .5 * corrected
+    if not finite(refined):
+        return first, {"evaluations": 2, "fallback": "nonfinite-refinement"}
+    return refined, {"evaluations": 2, "fallback": None}
 
 
 class _LiveSlots:
@@ -196,8 +227,12 @@ either discards them or promotes only the first evaluation's canonical cache.
             finally:
                 if not keep: stage.close()
         try:
-            hidden, report = anchored_euler(hidden, evaluate, steps=policy["steps"], anchor=policy["anchor"],
-                finite=lambda value: bool(torch.isfinite(value).all()), cancelled=pager.check_cancelled)
+            def finite(value): return bool(torch.isfinite(value).all())
+            if policy["version"] == 2:
+                hidden, report = anchored_midpoint(hidden, evaluate, finite=finite, cancelled=pager.check_cancelled)
+            else:
+                hidden, report = anchored_euler(hidden, evaluate, steps=policy["steps"], anchor=policy["anchor"],
+                    finite=finite, cancelled=pager.check_cancelled)
             pager.check_cancelled()
             first.promote(groups)
         finally:
