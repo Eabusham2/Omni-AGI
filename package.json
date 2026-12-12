@@ -1,6 +1,6 @@
 {
   "name": "omni-agi-studio",
-  "version": "3.0.5",
+  "version": "3.0.6",
   "description": "A cross-platform studio for building persistent, adaptive OmniCortex research models.",
   "main": "out/main/index.js",
   "author": "Omni-AGI contributors",
