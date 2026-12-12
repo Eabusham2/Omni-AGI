@@ -15379,6 +15379,38 @@ export class BrainService {
     return effectiveToolPermissions(snapshot.records);
   }
 
+  async reconcileToolPermissionCeiling(
+    brainId: string,
+    toolId: string,
+    level: ToolPermissionLevel,
+    requestId: string = randomUUID(),
+    displayLabel?: string
+  ): Promise<ToolPermissionRecord[]> {
+    if (!(["off", "ask", "auto", "full"] as const).includes(level)) {
+      throw new Error("Invalid permission level.");
+    }
+    const id = canonicalToolPermissionId(normalizeToolId(toolId));
+    const before = await this.repository.toolPermissionSnapshot(brainId);
+    const snapshot = await this.repository.reconcileToolPermissionCeiling(
+      brainId,
+      id,
+      displayLabel?.trim().replace(/[\u0000-\u001f\u007f]/g, " ").slice(0, 256) || displayToolLabel(id),
+      level,
+      requestId
+    );
+    const previous = before.records.find((record) => record.toolId === id);
+    const current = snapshot.records.find((record) => record.toolId === id);
+    if (current && (previous?.level !== current.level || previous?.revision !== current.revision)) {
+      this.publishToolPermissionChanged({
+        brainId,
+        toolId: id,
+        level: current.level,
+        revision: current.revision ?? snapshot.revision
+      });
+    }
+    return effectiveToolPermissions(snapshot.records);
+  }
+
   private async planMergeFile(
     target: BrainDocument,
     candidate: Omit<MergeFileCandidate, "destinationPath" | "disposition">,

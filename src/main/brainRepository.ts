@@ -4177,6 +4177,24 @@ export class BrainRepository {
     );
   }
 
+  async reconcileToolPermissionCeiling(
+    brainId: string,
+    toolId: string,
+    label: string,
+    level: ToolPermissionRecord["level"],
+    requestId: string
+  ): Promise<ToolPermissionSnapshot> {
+    const brain = await this.get(brainId);
+    return this.toolPermissionStore.reconcileCeiling(
+      brain.id,
+      toolId,
+      label,
+      level,
+      brain.toolPermissions ?? DEFAULT_TOOL_PERMISSIONS,
+      requestId
+    );
+  }
+
   async betaReviewComplete(): Promise<boolean> {
     try {
       const value = JSON.parse(

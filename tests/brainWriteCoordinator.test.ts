@@ -426,6 +426,50 @@ describe("per-brain writer coordination", () => {
     )?.level).toBe("off");
   });
 
+  it("atomically reconciles inherited ceilings without reviving a newer revocation", async () => {
+    const root = await mkdtemp(join(tmpdir(), "omni-host-policy-ceiling-"));
+    temporaryRoots.push(root);
+    const repository = new BrainRepository(join(root, "brains"));
+    await repository.initialize();
+    const brain = await repository.create({ ...DEFAULT_CONFIG, name: "Permission ceiling" });
+    const service = new BrainService(repository, {
+      request: vi.fn(async () => ({})),
+      requestStream: vi.fn(async () => ({ text: "", trace: { id: "unused" } }))
+    } as unknown as EngineSupervisor);
+
+    await service.setToolPermission(brain.id, "mcp.example.search", "full", "ceiling-full");
+    const inspected = await service.listToolPermissions(brain.id);
+    expect(inspected.find((record) => record.toolId === "mcp.example.search")?.level).toBe("full");
+    await service.setToolPermission(brain.id, "mcp.example.search", "off", "ceiling-owner-off");
+    const preserved = await service.reconcileToolPermissionCeiling(
+      brain.id,
+      "mcp.example.search",
+      "auto",
+      "ceiling-stale-reconcile"
+    );
+    expect(preserved.find((record) => record.toolId === "mcp.example.search")?.level).toBe("off");
+
+    await service.setToolPermission(brain.id, "mcp.example.search", "full", "ceiling-owner-full");
+    const narrowed = await service.reconcileToolPermissionCeiling(
+      brain.id,
+      "mcp.example.search",
+      "auto",
+      "ceiling-current-reconcile"
+    );
+    expect(narrowed.find((record) => record.toolId === "mcp.example.search")?.level).toBe("auto");
+    const installed = await service.reconcileToolPermissionCeiling(
+      brain.id,
+      "extension.example.new",
+      "ask",
+      "ceiling-install-default",
+      "Example inherited tool"
+    );
+    expect(installed.find((record) => record.toolId === "extension.example.new")).toMatchObject({
+      label: "Example inherited tool",
+      level: "ask"
+    });
+  });
+
   it("invalidates a single-use Ask token across an Off then Ask revision", async () => {
     const root = await mkdtemp(join(tmpdir(), "omni-host-policy-token-"));
     temporaryRoots.push(root);

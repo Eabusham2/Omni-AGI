@@ -7,7 +7,7 @@ import { pluginToolId } from "../shared/plugins";
 import { runtimeHash, runtimeJson } from "./pluginRuntimeValidation";
 
 interface InheritancePorts {
-  service: Pick<BrainService, "listToolPermissions" | "ensureToolPermission" | "setToolPermission">;
+  service: Pick<BrainService, "listToolPermissions" | "reconcileToolPermissionCeiling">;
   plugins: Pick<PluginService, "list" | "instance" | "package">;
   runtime: Pick<PluginRuntimeService, "list" | "activate" | "stop" | "describeTool">;
 }
@@ -65,13 +65,9 @@ export async function prepareInheritedPluginRuntimeTools(ports: InheritancePorts
         inheritedTool?.(childToolId, permission.toolId, session);
         inherited.push({ parent: permission.toolId, child: childToolId, level: permission.level });
         const existing = (await ports.service.listToolPermissions(childId)).find(row => row.toolId === childToolId); await current();
-        if (existing && rank[existing.level] > rank[permission.level]) {
-          await ports.service.setToolPermission(childId, childToolId, permission.level,
-            `fork-plugin-narrow-${runtimeHash(runtimeJson([childId, permission.toolId, permission.level, permission.revision ?? 0, existing.revision ?? 0]))}`);
-        } else if (!existing) {
-          await ports.service.ensureToolPermission(childId, childToolId, permission.level,
-            `fork-plugin-inherit-${runtimeHash(runtimeJson([parentId, childId, permission.toolId]))}`, permission.label);
-        }
+        await ports.service.reconcileToolPermissionCeiling(childId, childToolId, permission.level,
+          `fork-plugin-ceiling-${runtimeHash(runtimeJson([childId, permission.toolId, permission.level, permission.revision ?? 0, existing?.revision ?? 0]))}`,
+          permission.label);
         await current();
       }
       const checkParent = async () => {

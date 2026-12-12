@@ -31,6 +31,23 @@ describe("shared MCP registration and instance access", () => {
         else values.push({ toolId, level, label: toolId, updatedAt: new Date().toISOString() });
         permissions.set(brainId, values);
         return values;
+      }),
+      ensureToolPermission: vi.fn(async (brainId: string, toolId: string, level: ToolPermissionRecord["level"]) => {
+        const values = permissions.get(brainId) ?? [];
+        if (!values.some((value) => value.toolId === toolId)) {
+          values.push({ toolId, level, label: toolId, updatedAt: new Date().toISOString() });
+        }
+        permissions.set(brainId, values);
+        return values;
+      }),
+      reconcileToolPermissionCeiling: vi.fn(async (brainId: string, toolId: string, level: ToolPermissionRecord["level"]) => {
+        const values = permissions.get(brainId) ?? [];
+        const entry = values.find((value) => value.toolId === toolId);
+        const rank = ["off", "ask", "auto", "full"];
+        if (!entry) values.push({ toolId, level, label: toolId, updatedAt: new Date().toISOString() });
+        else if (rank.indexOf(entry.level) > rank.indexOf(level)) entry.level = level;
+        permissions.set(brainId, values);
+        return values;
       })
     };
     const remoteCalls: Array<{ method: string; params: Record<string, unknown>; headers: Headers }> = [];

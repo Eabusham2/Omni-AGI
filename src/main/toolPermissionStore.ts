@@ -15,6 +15,7 @@ const SAFE_BRAIN_ID = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
 const SAFE_REQUEST_ID = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
 const SAFE_TOOL_ID = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,255}$/;
 const LEVELS = new Set<ToolPermissionLevel>(["off", "ask", "auto", "full"]);
+const LEVEL_RANK: Readonly<Record<ToolPermissionLevel, number>> = { off: 0, ask: 1, auto: 2, full: 3 };
 
 export interface ToolPermissionSnapshot {
   revision: number;
@@ -379,6 +380,71 @@ export class ToolPermissionStore {
             (brain_id, request_id, request_sha256, result_json, created_at)
           VALUES (?, ?, ?, ?, ?)
         `).run(brainId, options.requestId, requestSha256, JSON.stringify(snapshot), new Date().toISOString());
+        database.exec("COMMIT");
+        return snapshot;
+      } catch (error) {
+        database.exec("ROLLBACK");
+        throw error;
+      }
+    });
+  }
+
+  /** Atomically install an inherited default or lower an existing grant. A
+   * newer owner-selected level at or below the ceiling is never overwritten. */
+  async reconcileCeiling(
+    brainId: string,
+    toolId: string,
+    label: string,
+    level: ToolPermissionLevel,
+    bootstrap: readonly ToolPermissionRecord[],
+    requestId: string
+  ): Promise<ToolPermissionSnapshot> {
+    requireBrainId(brainId);
+    requireRequestId(requestId);
+    if (!SAFE_TOOL_ID.test(toolId) || !LEVELS.has(level)) {
+      throw new Error("Invalid inherited tool permission.");
+    }
+    await this.initialize();
+    const requestSha256 = sha256(JSON.stringify({ ceiling: true, toolId, level }));
+    return this.withDatabase((database) => {
+      database.exec("BEGIN IMMEDIATE");
+      try {
+        let snapshot = this.initializeInTransaction(database, brainId, bootstrap);
+        const prior = database.prepare(`
+          SELECT request_sha256 AS requestSha256, result_json AS resultJson
+          FROM permission_requests WHERE brain_id = ? AND request_id = ?
+        `).get(brainId, requestId) as StoredRequest | undefined;
+        if (prior) {
+          if (prior.requestSha256 !== requestSha256) {
+            throw new Error("Tool-permission request id was already used for different arguments.");
+          }
+          parseSnapshot(prior.resultJson);
+          database.exec("COMMIT");
+          return snapshot;
+        }
+        const existing = snapshot.records.find((record) => record.toolId === toolId);
+        if (!existing || LEVEL_RANK[existing.level] > LEVEL_RANK[level]) {
+          const revision = snapshot.revision + 1;
+          const updatedAt = new Date().toISOString();
+          database.prepare(`
+            INSERT INTO tool_permissions (brain_id, tool_id, label, level, updated_at, revision)
+            VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT(brain_id, tool_id) DO UPDATE SET
+              label = excluded.label,
+              level = excluded.level,
+              updated_at = excluded.updated_at,
+              revision = excluded.revision
+          `).run(brainId, toolId, (existing?.label ?? label).slice(0, 256), level, updatedAt, revision);
+          database.prepare(
+            "UPDATE permission_instances SET revision = ?, updated_at = ? WHERE brain_id = ?"
+          ).run(revision, updatedAt, brainId);
+          snapshot = this.snapshot(database, brainId)!;
+        }
+        database.prepare(`
+          INSERT INTO permission_requests
+            (brain_id, request_id, request_sha256, result_json, created_at)
+          VALUES (?, ?, ?, ?, ?)
+        `).run(brainId, requestId, requestSha256, JSON.stringify(snapshot), new Date().toISOString());
         database.exec("COMMIT");
         return snapshot;
       } catch (error) {
