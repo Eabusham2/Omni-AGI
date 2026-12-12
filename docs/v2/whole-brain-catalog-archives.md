@@ -30,6 +30,15 @@ sealed native numeric descriptors such as `1.0` do not become `1`.
 
 ## Admission and storage
 
+Studio checks the ZIP directory against available memory and RCC before
+allocating the index. It verifies the manifest, checksum table, current and
+origin identities, and expected file sizes before unpacking model payloads.
+Free space must cover the expanded data and filesystem overhead. Each member
+is metered while it is read and checked against its declared length, CRC and
+SHA-256. An invalid archive is rejected before a brain is installed. These
+checks detect inconsistent content, not the identity of the sender; only
+import backups from sources you trust.
+
 `WholeBrainCatalogReadOptions.admit(bytes,purpose)` and the repository option
 `catalogAdmission` admit metadata, shard and index scratch against the current
 host budget. The helper also checks actual free RAM/V8 heap before allocation
