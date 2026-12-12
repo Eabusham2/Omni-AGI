@@ -550,7 +550,7 @@ export class McpClientService {
       "learnStructuredExperience" |
       "listToolPermissions" |
       "setToolPermission"
-    > & Partial<Pick<BrainService, "ensureToolPermission" | "repository">>,
+    > & Partial<Pick<BrainService, "ensureToolPermission" | "reconcileToolPermissionCeiling" | "repository">>,
     private readonly fetcher: FetchLike = fetch,
     private readonly authOptions: Partial<ConstructorParameters<typeof McpOAuthService>[1]> & { googleWorkspace?: GoogleWorkspaceClient } = {}
   ) {
@@ -1254,20 +1254,30 @@ export class McpClientService {
     if (inherited && current) for (const tool of tools) {
       if (!inherited.has(tool.id)) continue;
       const level = inherited.get(tool.id) ?? "off", prior = current.find(permission => permission.toolId === tool.id);
-      if (prior && this.permissionRank(prior.level) > this.permissionRank(level)) await this.brain.setToolPermission(brainId, tool.id, level);
+      if (this.brain.reconcileToolPermissionCeiling) {
+        await this.brain.reconcileToolPermissionCeiling(brainId, tool.id, level,
+          `mcp-ceiling-${createHash("sha256").update(`${brainId}\0${tool.id}\0${level}\0${prior?.revision ?? 0}`).digest("hex")}`);
+      } else if (!prior && this.brain.ensureToolPermission) {
+        // Compatibility for dependency-injected doubles: atomic insertion is
+        // safe, but an unavailable lower-only mutation must never emulate a
+        // ceiling by overwriting a possibly newer owner decision.
+        await this.brain.ensureToolPermission(brainId, tool.id, level,
+          `mcp-ensure-${createHash("sha256").update(`${brainId}\0${tool.id}`).digest("hex")}`);
+      }
     }
     if (!this.brain.ensureToolPermission) {
       // Compatibility for dependency-injected unit doubles only. Production
       // BrainService always exposes the atomic host-policy insertion below.
       const permissions = await this.brain.listToolPermissions(brainId);
       for (const tool of tools) {
-        if (!permissions.some((permission) => permission.toolId === tool.id)) {
+        if (!inherited?.has(tool.id) && !permissions.some((permission) => permission.toolId === tool.id)) {
           await this.brain.setToolPermission(brainId, tool.id, inherited?.get(tool.id) ?? "ask");
         }
       }
       return;
     }
     for (const tool of tools) {
+      if (inherited?.has(tool.id)) continue;
       await this.brain.ensureToolPermission(
         brainId,
         tool.id,
