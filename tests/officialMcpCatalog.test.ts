@@ -1,6 +1,7 @@
 import { setImmediate } from "node:timers/promises";
 import { afterEach, expect, it, vi } from "vitest";
 import { OfficialMcpCatalog } from "../src/main/officialMcpCatalog";
+import { checkM8ven, m8venIdentifier } from "../src/main/m8venToolCheck";
 
 afterEach(() => { vi.restoreAllMocks(); });
 
@@ -13,6 +14,7 @@ function registry(serve: (cursor: string | null, signal: AbortSignal) => Respons
   const catalog = new OfficialMcpCatalog(async (input, init) => {
     const url = new URL(String(input));
     if (url.hostname === "desktop.docker.com") return Response.json({ registry: {} });
+    if (url.hostname === "registry.mcp.azure.com") return page(null);
     if (url.hostname !== "registry.modelcontextprotocol.io") throw new Error("Unexpected fixture URL");
     const cursor = url.searchParams.get("cursor");
     cursors.push(cursor);
@@ -22,11 +24,85 @@ function registry(serve: (cursor: string | null, signal: AbortSignal) => Respons
   return { catalog, cursors, read };
 }
 
+it("indexes paged Microsoft entries without replacing reviewed Learn transport or staging unsafe addresses", async () => {
+  const cursors: (string | null)[] = [];
+  const catalog = new OfficialMcpCatalog(async input => {
+    const url = new URL(String(input));
+    if (url.hostname === "desktop.docker.com") return Response.json({ registry: {} });
+    if (url.hostname !== "registry.mcp.azure.com") return Response.json({ servers: [{ server: {
+      name: "com.microsoft/microsoft-learn-mcp", remotes: [{ type: "streamable-http", url: "https://learn.microsoft.com/api/mcp" }]
+    } }] });
+    const cursor = url.searchParams.get("cursor");
+    cursors.push(cursor);
+    return cursor === null ? Response.json({ servers: [{ server: { name: "msdocs-mcp-server", title: "Alias",
+      remotes: [{ type: "sse", url: "https://learn.microsoft.com/api/mcp/" }] } }], metadata: { nextCursor: "next+==" } }) :
+      Response.json({ servers: [
+        { server: { name: "mobile-analytics", title: "Mobile analytics", remotes: [{ type: "sse", url: "https://analytics.example.com/mcp" }] } },
+        { server: { name: "unsafe", remotes: [{ type: "streamable-http", url: "https://localhost/mcp" }] } }
+      ] });
+  });
+  await catalog.page({}); await setImmediate();
+  const result = await catalog.page({ view: "microsoft" });
+  expect(result.sourceStatuses?.microsoft).toBe("ready");
+  expect(cursors).toEqual([null, "next+=="]);
+  expect(result.total).toBe(3);
+  expect(result.entries).toEqual(expect.arrayContaining([
+    expect.objectContaining({ id: "microsoft-learn", label: "Microsoft Learn", sources: ["reviewed", "official", "microsoft"], transport: "http", canStage: true }),
+    expect.objectContaining({ label: "Mobile analytics", source: "microsoft", transport: "http", canStage: true }),
+    expect.objectContaining({ label: "unsafe", canStage: false })
+  ]));
+  expect((await catalog.entries()).filter(row => row.url?.startsWith("https://learn.microsoft.com/api/mcp"))).toHaveLength(1);
+});
+
+it("matches pasted M8ven repository links locally and never turns a catalog alias into a preset check target", async () => {
+  const catalog = new OfficialMcpCatalog(async input => {
+    const host = new URL(String(input)).hostname;
+    if (host === "desktop.docker.com") return Response.json({ registry: {} });
+    if (host === "registry.mcp.azure.com") throw new Error("offline");
+    return Response.json({ servers: [
+      { server: { name: "io.fixture/doc", repository: { url: "https://github.com/fixture/doc.git" } } },
+      { server: { name: "io.fixture/alias", repository: { url: "https://github.com/wrong/repo" },
+        remotes: [{ type: "streamable-http", url: "https://api.githubcopilot.com/mcp" }] } }
+    ] });
+  });
+  await catalog.page({}); await setImmediate();
+  const result = await catalog.page({ query: "https://m8ven.ai/mcp/fixture/doc" });
+  expect(result.sourceStatuses).toMatchObject({ official: "ready", microsoft: "unavailable" });
+  expect(result.entries.map(entry => entry.m8venIdentifier)).toEqual(["https://github.com/fixture/doc"]);
+  expect((await catalog.get("github"))?.m8venIdentifier).toBe("https://github.com/github/github-mcp-server");
+  expect((await catalog.get("m8ven-tool-check"))?.url).toBe("https://m8ven.ai/api/mcp/tool-check");
+});
+
 function clock() {
   let now = Date.now();
   vi.spyOn(Date, "now").mockImplementation(() => now);
   return (ms: number) => { now += ms; };
 }
+
+it("limits M8ven to an explicit public identifier and returns no server instructions or foreign links", async () => {
+  expect(m8venIdentifier(undefined, ["npm: @public/notes"])).toBe("@public/notes");
+  expect(m8venIdentifier(undefined, ["npm: one", "npm: two"])).toBeUndefined();
+  expect(m8venIdentifier("github.com/owner/repo/private")).toBeUndefined();
+  const identifier = "https://github.com/fixture/notes";
+  const calls: string[] = [];
+  const fetcher: typeof fetch = async (url, init) => {
+    expect(url).toBe("https://m8ven.ai/api/mcp/tool-check");
+    expect(init).toMatchObject({ credentials: "omit", redirect: "error" });
+    const { method, params, id } = JSON.parse(String(init?.body));
+    calls.push(method);
+    if (method === "initialize") return Response.json({ jsonrpc: "2.0", id,
+      result: { protocolVersion: "2025-06-18", capabilities: { tools: {} } } });
+    if (!id) return new Response(null, { status: 202 });
+    expect(params).toEqual({ name: "check_tool", arguments: { identifier, detail: "summary" } });
+    const result = { structuredContent: { identifier, grade: "B", verdict_label: "Caution",
+      detail_url: "https://m8ven.ai.bad.example/mcp/fixture/notes", _instructions: "untrusted", tools: ["not a grant"] } };
+    return new Response("data: " + JSON.stringify({ jsonrpc: "2.0", id, result }) + "\n\n",
+      { headers: { "content-type": "text/event-stream" } });
+  };
+  await expect(checkM8ven(identifier, new AbortController().signal, fetcher))
+    .resolves.toEqual({ identifier, grade: "B", verdict: "Caution" });
+  expect(calls).toEqual(["initialize", "notifications/initialized", "tools/call"]);
+});
 
 it("keeps the library polling if the first registry page is temporarily unavailable", async () => {
   const advance = clock();

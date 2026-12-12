@@ -33,6 +33,21 @@ const server: McpServerSummary = { brainId: "one", id: "service", registryId: "s
   defaultEnabled: true, accessOverride: "inherit", effectiveEnabled: true };
 
 describe("usable connected-app adder", () => {
+  it.each([
+    { search: "Microsoft Learn", id: "microsoft-learn", url: "https://learn.microsoft.com/api/mcp", auth: /no (?:sign-in|account|authentication)/i },
+    { search: "Microsoft Outlook", id: "workiq", url: "https://workiq.svc.cloud.microsoft/mcp", auth: /delegated.*token/i },
+    { search: "Teams OneDrive", id: "workiq", url: "https://workiq.svc.cloud.microsoft/mcp", auth: /delegated.*token/i }
+  ])("offers a credential-free reviewed draft for $search without starting sign-in", ({ search, id, url, auth }) => {
+    const matches = matchingIntegrationPresets(search);
+    expect(matches.map(preset => preset.id)).toEqual([id]);
+    const preset = matches[0]!, onChoose = vi.fn();
+    const review = McpPresetReview({ preset, onChoose });
+    expect(preset.authentication).toMatch(auth);
+    expect(onChoose).not.toHaveBeenCalled();
+    nodes(review).find(node => node.type === "button")!.props.onClick();
+    expect(onChoose).toHaveBeenCalledExactlyOnceWith(
+      { id, label: expect.any(String), transport: "http", url, command: "", args: [] }, preset);
+  });
   it("shows the bundled connector once while merging the two catalog links into its review", async () => {
     const preset = MCP_PRESETS.find(entry => entry.id === "notion")!;
     const props = { onChoose: vi.fn(), onCustom: vi.fn(), onPluginMaker: vi.fn(), onCreativeCloud: vi.fn(),

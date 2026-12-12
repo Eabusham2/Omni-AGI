@@ -19,6 +19,8 @@ export interface McpPreset {
 }
 export interface McpPresetDraft { id: string; label: string; transport: McpTransport; url: string; command: string; args: string[] }
 
+export const M8VEN_TOOL_CHECK = "https://m8ven.ai/api/mcp/tool-check";
+
 function reviewedRemote(id: string, label: string, url: string, category: McpPreset["category"], scope: string,
   docs: string, authentication = "Provider browser OAuth through Account connection. An eligible account or administrator approval may be needed."): McpPreset {
   return { id, label, url, category, transport: "http", status: "documented", verifiedAt: "2026-11-25", scope,
@@ -58,11 +60,22 @@ export const MCP_PRESETS: readonly McpPreset[] = [
     prerequisites: ["A Resend account and the required verified sending domain/account setup.", "Review service billing and choose a scoped credential before permitting any sends."],
     cautions: ["Sending mail and managing contacts/domains are external effects, not a connection test.", "Never send a test message automatically to prove this preset."],
     sources: [{ title: "Official Resend MCP server", url: "https://github.com/resend/resend-mcp" }], capabilitiesRequireLiveDiscovery: true },
-  { id: "workiq", label: "Microsoft 365 Work IQ · tenant setup", category: "mail", status: "documented", verifiedAt: "2026-10-11", transport: "http", url: "https://workiq.svc.cloud.microsoft/mcp",
-    authentication: "Microsoft Entra delegated authentication and the organization's Work IQ tenant/client configuration.", scope: "Microsoft365 entity/schema tools; some separate tools invoke Copilot, not OmniCortex.",
-    prerequisites: ["An eligible Microsoft365 tenant/account, required licensing and administrator policy.", "Register/authorize a client appropriate for Omni; do not copy another application's client ID as if you owned it."],
-    cautions: ["Tenant/entity actions can change mail/files/calendar and must pass existing permissions.", "External Copilot tools are explicit external service calls, never a silent replacement for the native brain."],
-    sources: [{ title: "Microsoft Work IQ MCP overview", url: "https://learn.microsoft.com/en-us/microsoft-365/copilot/extensibility/work-iq/mcp/overview" }, { title: "Official Work IQ endpoint configuration", url: "https://github.com/microsoft/work-iq/blob/main/plugins/workiq/skills/workiq/SKILL.md" }], capabilitiesRequireLiveDiscovery: true },
+  { id: "workiq", label: "Microsoft 365 Work IQ · tenant setup", category: "mail", status: "documented", verifiedAt: "2026-12-11", transport: "http", url: "https://workiq.svc.cloud.microsoft/mcp",
+    authentication: "Use a delegated Microsoft Entra access token for Work IQ from an approved client. Enter it in the Bearer token field under Advanced connection details.",
+    scope: "Access Outlook mail and calendar, Teams chats, OneDrive and SharePoint files as permitted by your Microsoft 365 organization.",
+    prerequisites: ["Your administrator must enable Work IQ and approve the required permissions. Check licensing and usage charges.", "Request only the access you need. Manually supplied tokens must be replaced when they expire."],
+    cautions: ["Review each tool before allowing it to send mail or change files and events.", "Some tools invoke Microsoft 365 Copilot as an external service."],
+    sources: [{ title: "Microsoft Work IQ MCP overview", url: "https://learn.microsoft.com/en-us/microsoft-365/copilot/extensibility/work-iq/mcp/overview" }, { title: "Work IQ permissions", url: "https://learn.microsoft.com/en-us/microsoft-365/copilot/extensibility/work-iq/permissions" }], capabilitiesRequireLiveDiscovery: true },
+  { id: "microsoft-learn", label: "Microsoft Learn", category: "documentation", status: "documented", verifiedAt: "2026-12-11", transport: "http", url: "https://learn.microsoft.com/api/mcp",
+    authentication: "No sign-in or bearer token required.", scope: "Search public Microsoft documentation, read articles and find code samples.",
+    prerequisites: ["Microsoft Learn terms of use apply."],
+    cautions: ["Queries go to Microsoft. Keep credentials and private work data out of searches."],
+    sources: [{ title: "Microsoft Learn MCP Server overview", url: "https://learn.microsoft.com/en-us/training/support/mcp" }], capabilitiesRequireLiveDiscovery: true },
+  { id: "m8ven-tool-check", label: "M8ven Tool Check", category: "coding", status: "documented", verifiedAt: "2026-12-11", transport: "http", url: M8VEN_TOOL_CHECK,
+    authentication: "Public summaries require no account.", scope: "Look up an MCP server in the M8ven Trust Index by GitHub repository or npm package.",
+    prerequisites: ["For full catalog search, use Browse M8ven in the MCP Library."],
+    cautions: ["M8ven receives the identifier you check. A grade is not a guarantee of safety or a permission grant."],
+    sources: [{ title: "M8ven Trust Index", url: "https://m8ven.ai/mcp" }], capabilitiesRequireLiveDiscovery: true },
   reviewedRemote("notion", "Notion", "https://mcp.notion.com/mcp", "productivity", "Search and work with authorized Notion pages and databases.",
     "https://developers.notion.com/guides/mcp/get-started-with-mcp"),
   reviewedRemote("linear", "Linear", "https://mcp.linear.app/mcp", "productivity", "Find and manage issues and projects in an authorized Linear workspace.",

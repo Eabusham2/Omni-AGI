@@ -2687,7 +2687,9 @@ export function registerIpcHandlers(dependencies: IpcDependencies): () => void {
   const unsubscribeImaginationAssembly = dependencies.imaginationAssembly?.subscribe(event => {
     for (const window of studioWindows()) if (!window.isDestroyed()) window.webContents.send(IPC.modality.assemblyEvent, event);
   });
-  const unsubscribeImaginationPlans=dependencies.imaginationAssembly?.subscribePlans(event=>{for(const window of BrowserWindow.getAllWindows())if(!window.isDestroyed())window.webContents.send(IPC.modality.assemblyPlanEvent,event);});
+  const unsubscribeImaginationPlans = dependencies.imaginationAssembly?.subscribePlans(event => {
+    for (const window of studioWindows()) if (!window.isDestroyed()) window.webContents.send(IPC.modality.assemblyPlanEvent, event);
+  });
 
   return () => {
     unregisterDesktopChatStream();

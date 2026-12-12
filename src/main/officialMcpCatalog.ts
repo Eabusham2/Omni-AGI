@@ -1,8 +1,10 @@
 import { createHash } from "node:crypto";
+import { m8venIdentifier } from "./m8venToolCheck";
 import { MCP_PRESETS, canStageMcpPreset, type McpPreset } from "../shared/mcpPresets";
 import { MCP_LIBRARY_CATEGORIES, type McpLibraryCategory, type McpLibraryEntry, type McpLibraryPage, type McpLibraryQuery } from "../shared/mcpLibrary";
 
 const OFFICIAL_URL = "https://registry.modelcontextprotocol.io/v0.1/servers";
+const MICROSOFT_URL = "https://registry.mcp.azure.com/v0.1/servers";
 const DOCKER_URL = "https://desktop.docker.com/mcp/catalog/v3/catalog.json";
 const OFFICIAL_META = "io.modelcontextprotocol.registry/official";
 const API_LIMIT = 100;
@@ -42,7 +44,8 @@ const categorySignals: ReadonlyArray<[McpLibraryCategory, RegExp]> = [
   ["developer", /\b(?:github|gitlab|source control|git repository|kubernetes|devops|software development|developer tools|source code|api docs)\b/i]
 ];
 
-type Feed = "official" | "docker";
+const FEEDS = ["official", "docker", "microsoft"] as const;
+type Feed = typeof FEEDS[number];
 type Status = McpLibraryPage["status"];
 type Source = Feed | "reviewed" | "configured";
 type Transport = McpLibraryEntry["transport"];
@@ -80,10 +83,11 @@ type Group = {
 };
 type IndexedRow = { entry: McpLibraryEntry; search: string };
 type Section = { rows: IndexedRow[]; entries: readonly McpLibraryEntry[]; byCategory: Map<McpLibraryCategory, McpLibraryEntry[]> };
-type Catalog = { all: Section; recommended: Section; byId: Map<string, IndexedRow>; byEndpoint: Map<string, IndexedRow> };
+type Catalog = { all: Section; recommended: Section; microsoft: Section; byId: Map<string, IndexedRow>; byEndpoint: Map<string, IndexedRow> };
 
-const reviewedIdentity: Record<string, { official?: string; docker?: string }> = {
+const reviewedIdentity: Record<string, Partial<Record<Feed, string>>> = {
   github: { official: "io.github.github/github-mcp-server", docker: "github-official" },
+  "microsoft-learn": { official: "com.microsoft/microsoft-learn-mcp", docker: "microsoft-learn", microsoft: "msdocs-mcp-server" },
   notion: { official: "com.notion/mcp", docker: "notion-remote" },
   linear: { official: "app.linear/linear", docker: "linear" },
   "atlassian-rovo": { official: "com.atlassian/atlassian-mcp-server", docker: "atlassian-remote" },
@@ -162,12 +166,12 @@ function packageLabel(type: unknown, value: unknown): string | undefined {
   return /^[a-z0-9@._+:~/-]+$/i.test(value) ? `${type}: ${value}` : undefined;
 }
 
-function officialListing(value: unknown): Listing | undefined {
+function officialListing(value: unknown, microsoft = false): Listing | undefined {
   const row = record(value);
   const server = record(row?.server);
   const name = server?.name;
   if (!server || typeof name !== "string" || name.length > 256 ||
-    !/^[a-z0-9._-]+\/[a-z0-9._/-]+$/i.test(name)) return undefined;
+    !(/^[a-z0-9._-]+\/[a-z0-9._/-]+$/i.test(name) || (microsoft && /^[a-z0-9][a-z0-9._-]*$/i.test(name)))) return undefined;
   const meta = record(record(row?._meta)?.[OFFICIAL_META]);
   const remotes = (Array.isArray(server.remotes) ? server.remotes : []).slice(0, MAX_VARIANTS);
   const packages = (Array.isArray(server.packages) ? server.packages : []).slice(0, MAX_VARIANTS);
@@ -177,11 +181,15 @@ function officialListing(value: unknown): Listing | undefined {
   return {
     name, title, description, category: categoryFor(name, title, description),
     version: text(server.version, 100),
-    docs: (publicHttps(server.websiteUrl, true) ?? publicHttps(repo?.url, true))?.href,
+    docs: (publicHttps(server.websiteUrl, true) ?? publicHttps(repo?.url, true) ??
+      (microsoft ? publicHttps(record(record(row?._meta)?.["x-ms-support-info"])?.url, true) : undefined))?.href,
     repository: repositoryIdentity(repo?.url, repo?.subfolder),
     remotes: remotes.flatMap(value => {
       const row = record(value);
       const endpoint = remote(row?.url, row?.type);
+      // MCP Center labels both kinds of HTTP service as SSE. Our HTTP client
+      // negotiates Streamable HTTP first, then legacy SSE during initialization.
+      if (microsoft && endpoint && row?.type === "sse") endpoint.transport = "http";
       return endpoint ? [endpoint] : [];
     }),
     packages: packages.flatMap(value => {
@@ -260,14 +268,16 @@ async function boundedJson(fetcher: typeof fetch, url: string, limit: number, si
   return JSON.parse(Buffer.concat(chunks, bytes).toString("utf8")) as unknown;
 }
 
-async function loadOfficial(fetcher: typeof fetch, data: OfficialProgress): Promise<void> {
+async function loadRegistry(fetcher: typeof fetch, data: OfficialProgress, microsoft = false): Promise<void> {
   // Bound each request; hundreds of healthy pages need not finish in a single network timeout.
-  while (data.revision < OFFICIAL_MAX_PAGES && data.bytes < OFFICIAL_MAX_BYTES) {
-    const url = new URL(OFFICIAL_URL);
-    url.searchParams.set("version", "latest");
+  const maxBytes = microsoft ? 16 * 1024 * 1024 : OFFICIAL_MAX_BYTES;
+  const maxPages = microsoft ? 50 : OFFICIAL_MAX_PAGES;
+  while (data.revision < maxPages && data.bytes < maxBytes) {
+    const url = new URL(microsoft ? MICROSOFT_URL : OFFICIAL_URL);
+    if (!microsoft) url.searchParams.set("version", "latest");
     url.searchParams.set("limit", String(API_LIMIT));
     if (data.cursor !== undefined) url.searchParams.set("cursor", data.cursor);
-    const envelope = record(await boundedJson(fetcher, url.href, Math.min(PAGE_MAX_BYTES, OFFICIAL_MAX_BYTES - data.bytes),
+    const envelope = record(await boundedJson(fetcher, url.href, Math.min(PAGE_MAX_BYTES, maxBytes - data.bytes),
       AbortSignal.timeout(10_000), bytes => { data.bytes += bytes; }));
     const servers = envelope?.servers;
     const next = record(envelope?.metadata)?.nextCursor;
@@ -277,7 +287,7 @@ async function loadOfficial(fetcher: typeof fetch, data: OfficialProgress): Prom
       throw new InvalidCatalogResponse("MCP registry returned malformed pagination.");
     }
     for (const server of servers) {
-      const listing = officialListing(server);
+      const listing = officialListing(server, microsoft);
       if (!listing) continue;
       const previous = data.listings.get(listing.name);
       data.listings.set(listing.name, previous ? preferLatest(previous, listing) : listing);
@@ -310,7 +320,7 @@ function addLimited(values: Set<string>, value: string, limit: number): void {
 
 function merge(group: Group, feed: Feed, listing: Listing, endpoint?: Remote): void {
   group.feeds.add(feed);
-  addLimited(group.names, feed === "docker" ? `docker/${listing.name}` : listing.name, MAX_ENTRY_ALIASES);
+  addLimited(group.names, feed === "official" ? listing.name : `${feed}/${listing.name}`, MAX_ENTRY_ALIASES);
   if (listing.title) addLimited(group.labels, listing.title, MAX_ENTRY_ALIASES);
   for (const pkg of listing.packages) addLimited(group.packages, pkg, MAX_VARIANTS);
   if (endpoint?.transport === "http" && listing.active && !group.stageEndpoint) group.stageEndpoint = endpoint;
@@ -357,7 +367,7 @@ function section(rows: IndexedRow[]): Section {
   return { rows, entries, byCategory };
 }
 
-function makeCatalog(official: FeedData | undefined, docker: FeedData | undefined): Catalog {
+function makeCatalog(official: FeedData | undefined, docker: FeedData | undefined, microsoft: FeedData | undefined): Catalog {
   const groups = new Map<string, Group>();
   const create = (key: string, preset?: McpPreset) => {
     const group: Group = { key, preset, feeds: new Set(), names: new Set(), labels: new Set(), packages: new Set() };
@@ -369,7 +379,7 @@ function makeCatalog(official: FeedData | undefined, docker: FeedData | undefine
   for (const preset of MCP_PRESETS) {
     const endpoint = remote(preset.url, "streamable-http");
     const group = create(endpoint?.key ?? `reviewed:${preset.id}`, preset);
-    for (const feed of ["official", "docker"] as const) {
+    for (const feed of FEEDS) {
       const name = reviewedIdentity[preset.id]?.[feed];
       if (name) reviewed.set(`${feed}:${name}`, group);
     }
@@ -379,14 +389,14 @@ function makeCatalog(official: FeedData | undefined, docker: FeedData | undefine
       byIdentity.set(pkg, group);
     }
   }
-  for (const [feed, data] of [["official", official], ["docker", docker]] as const) {
+  for (const [feed, data] of [["official", official], ["docker", docker], ["microsoft", microsoft]] as const) {
     for (const listing of data?.listings.values() ?? []) {
       const keys = identities(listing);
       if (listing.remotes.length) {
         for (const endpoint of listing.remotes) {
           const group = groups.get(endpoint.key) ?? create(endpoint.key);
           merge(group, feed, listing, endpoint);
-          if (feed === "official") for (const key of keys) {
+          if (feed !== "microsoft") for (const key of keys) {
             const existing = byIdentity.get(key);
             byIdentity.set(key, existing === undefined || existing === group ? group : null);
           }
@@ -394,10 +404,10 @@ function makeCatalog(official: FeedData | undefined, docker: FeedData | undefine
       } else {
         const exactReviewed = reviewed.get(`${feed}:${listing.name}`);
         const exactIdentity = lookupUnique(byIdentity, keys);
-        const group = exactReviewed ?? (feed === "docker" || exactIdentity?.preset ? exactIdentity : undefined) ??
+        const group = exactReviewed ?? (feed !== "official" || exactIdentity?.preset ? exactIdentity : undefined) ??
           create(`${feed}:${listing.name}`);
         merge(group, feed, listing);
-        if (feed === "official") for (const key of keys) {
+        if (feed !== "microsoft") for (const key of keys) {
           const existing = byIdentity.get(key);
           byIdentity.set(key, existing === undefined || existing === group ? group : null);
         }
@@ -413,18 +423,22 @@ function makeCatalog(official: FeedData | undefined, docker: FeedData | undefine
     const source = preset ? feeds.has("official") ? "reviewed+official" : "reviewed" : primary!.feed;
     const sources: Source[] = [
       ...(preset ? ["reviewed" as const] : []),
-      ...(["official", "docker"] as const).filter(source => feeds.has(source))
+      ...FEEDS.filter(source => feeds.has(source))
     ];
+    // A duplicate's metadata must never decide which project a reviewed preset checks.
+    const identifier = preset ? m8venIdentifier(repositoryIdentity(preset.sources[0]?.url.split("/blob/")[0]),
+      preset.packageName ? [`npm: ${preset.packageName}`] : []) : m8venIdentifier(listing?.repository, listing?.packages);
     const canStage = preset ? canStageMcpPreset(preset) : !!stageEndpoint;
     const entry: McpLibraryEntry = {
       id: preset?.id ?? `catalog:${createHash("sha256").update(group.key).digest("hex")}`,
-      label: listing?.title ?? preset?.label ?? listing!.name,
+      label: preset?.label ?? listing?.title ?? listing!.name,
       description: preset?.scope ?? listing!.description, source, sources,
       category: preset ? reviewedCategories[preset.category] : group.category?.id ?? "other",
       recommended: !!preset,
       registryNames: [...group.names].sort(), packages: [...group.packages].sort(),
       version: listing?.version, url: preset?.url ?? (stageEndpoint ?? endpoint)?.url,
       documentationUrl: preset?.sources[0]?.url ?? listing?.docs,
+      ...(identifier ? { m8venIdentifier: identifier } : {}),
       transport: preset?.transport ?? (stageEndpoint ?? endpoint)?.transport ?? listing!.transport,
       canStage,
       review: preset ? [preset.authentication, ...preset.prerequisites, ...preset.cautions].join(" ") : canStage ?
@@ -432,14 +446,15 @@ function makeCatalog(official: FeedData | undefined, docker: FeedData | undefine
         listing?.active === false ? "The registry no longer marks this version as active. See publisher documentation." :
         "Catalog metadata only. Local packages, legacy transports, and endpoints that require setup are not installed or staged."
     };
-    const row = { entry, search: additionalSearch(entry, [...group.labels, preset?.label ?? ""]) };
+    const row = { entry, search: additionalSearch(entry, [...group.labels, identifier ?? ""]) };
     rows.push(row);
     byId.set(entry.id, row);
     const dedup = remote(entry.url, entry.transport === "other" ? "sse" : "streamable-http");
     if (dedup) byEndpoint.set(dedup.key, row);
   }
   rows.sort(rowOrder);
-  return { all: section(rows), recommended: section(rows.filter(row => row.entry.recommended)), byId, byEndpoint };
+  return { all: section(rows), recommended: section(rows.filter(row => row.entry.recommended)),
+    microsoft: section(rows.filter(row => row.entry.sources?.includes("microsoft"))), byId, byEndpoint };
 }
 
 function cloneEntry(entry: McpLibraryEntry): McpLibraryEntry {
@@ -455,7 +470,7 @@ function* mergeSorted(rows: IndexedRow[], extra: IndexedRow[], replacements: Map
   while (extra[index]) yield extra[index++]!;
 }
 
-function withConfigured(catalog: Catalog, rows: IndexedRow[], configured: readonly McpLibraryEntry[], recommended: boolean) {
+function withConfigured(catalog: Catalog, rows: IndexedRow[], configured: readonly McpLibraryEntry[], publicOnly: boolean) {
   const replacements = new Map<string, IndexedRow>();
   const extra: IndexedRow[] = [];
   const seen = new Set<string>();
@@ -471,7 +486,7 @@ function withConfigured(catalog: Catalog, rows: IndexedRow[], configured: readon
         entry: { ...publicRow.entry, configured: true, canStage: false, sources: [...(publicRow.entry.sources ?? []), "configured"] },
         search: `${publicRow.search} ${label.toLowerCase()}`
       });
-    } else if (!recommended) {
+    } else if (!publicOnly) {
       const entry: McpLibraryEntry = {
         id: device.id, label, description: "Saved connection on this device. Change its access in Connected apps.",
         source: "configured", sources: ["configured"], configured: true, canStage: false,
@@ -488,12 +503,13 @@ function withConfigured(catalog: Catalog, rows: IndexedRow[], configured: readon
 
 export class OfficialMcpCatalog {
   private readonly feeds: Record<Feed, FeedState> = {
-    official: { retryAfter: 0, failed: false }, docker: { retryAfter: 0, failed: false }
+    official: { retryAfter: 0, failed: false }, docker: { retryAfter: 0, failed: false }, microsoft: { retryAfter: 0, failed: false }
   };
   private officialProgress?: OfficialProgress;
   private indexed?: {
     official?: FeedData; officialRevision?: number; officialIncremental: boolean;
     docker?: FeedData; dockerRevision?: number; dockerIncremental: boolean;
+    microsoft?: FeedData;
     indexedAt: number; catalog: Catalog;
   };
 
@@ -503,16 +519,18 @@ export class OfficialMcpCatalog {
     this.sync(request.refresh === true);
     const official = this.status("official");
     const docker = this.status("docker");
-    const status: Status = official === "syncing" || docker === "syncing" ? "syncing" :
-      official === "ready" && docker === "ready" ? "ready" :
-      official === "unavailable" && docker === "unavailable" ? "unavailable" : "stale";
-    const terms = text(request.query, 512)?.toLowerCase().split(" ") ?? [];
+    const microsoft = this.status("microsoft");
+    const statuses = [official, docker, microsoft];
+    const status: Status = statuses.includes("syncing") ? "syncing" : statuses.every(s => s === "ready") ? "ready" :
+      statuses.every(s => s === "unavailable") ? "unavailable" : "stale";
+    const terms = text(request.query, 512)?.toLowerCase()
+      .replace(/^https:\/\/m8ven\.ai\/mcp\/([\w-]+\/[\w.-]+)\/?$/, "https://github.com/$1").split(" ") ?? [];
     const offset = typeof request.offset === "number" && Number.isSafeInteger(request.offset) ? Math.max(0, request.offset) : 0;
     const catalog = this.catalog();
     const recommended = request.view === "recommended";
-    const section = recommended ? catalog.recommended : catalog.all;
+    const section = recommended ? catalog.recommended : request.view === "microsoft" ? catalog.microsoft : catalog.all;
     const category = request.category;
-    const view = configured.length ? withConfigured(catalog, section.rows, configured, recommended) : undefined;
+    const view = configured.length ? withConfigured(catalog, section.rows, configured, section !== catalog.all) : undefined;
     const entries: McpLibraryEntry[] = [];
     const counts = new Map(CATEGORY_IDS.map(id => [id, terms.length ? 0 : section.byCategory.get(id)!.length]));
     const matchesQuery = (row: IndexedRow) => terms.every(term => row.search.includes(term));
@@ -547,7 +565,7 @@ export class OfficialMcpCatalog {
     }) : undefined;
     const end = offset + entries.length;
     return {
-      entries, total, ...(end < total ? { nextOffset: end } : {}), status, sourceStatuses: { official, docker }, featured,
+      entries, total, ...(end < total ? { nextOffset: end } : {}), status, sourceStatuses: { official, docker, microsoft }, featured,
       categories: CATEGORY_IDS.map(id => ({ id, count: counts.get(id)! }))
     };
   }
@@ -565,12 +583,12 @@ export class OfficialMcpCatalog {
 
   private sync(force = false): void {
     const now = Date.now();
-    if (this.feeds.official.active || this.feeds.docker.active) force = false;
+    if (FEEDS.some(feed => this.feeds[feed].active)) force = false;
     if (!this.feeds.official.active && this.officialProgress && now - this.officialProgress.startedAt >= STALE_MS) {
       this.officialProgress = undefined;
       this.feeds.official.retryAfter = 0;
     }
-    for (const feed of ["official", "docker"] as const) {
+    for (const feed of FEEDS) {
       const state = this.feeds[feed];
       if (state.cached && now - state.cached.at >= STALE_MS) state.cached = undefined;
       if (state.active || (!force && (now < state.retryAfter ||
@@ -578,9 +596,12 @@ export class OfficialMcpCatalog {
       const progress = feed === "official" ? (this.officialProgress ??= {
         listings: new Map(), revision: 0, seen: new Set(), bytes: 0, stalls: 0, startedAt: now
       }) : undefined;
-      const data: FeedData = progress ?? { listings: new Map(), revision: 0 };
+      const registry = progress ?? (feed === "microsoft" ? {
+        listings: new Map<string, Listing>(), revision: 0, seen: new Set<string>(), bytes: 0, stalls: 0, startedAt: now
+      } : undefined);
+      const data: FeedData = registry ?? { listings: new Map(), revision: 0 };
       state.active = data;
-      const load = progress ? loadOfficial(this.fetcher, progress) : loadDocker(this.fetcher, data);
+      const load = registry ? loadRegistry(this.fetcher, registry, feed === "microsoft") : loadDocker(this.fetcher, data);
       void load.then(() => {
         state.cached = { data: { listings: data.listings, revision: data.revision }, at: Date.now() };
         if (progress) this.officialProgress = undefined;
@@ -611,19 +632,20 @@ export class OfficialMcpCatalog {
   private catalog(): Catalog {
     const official = this.feeds.official.cached?.data ?? this.officialProgress;
     const docker = this.feeds.docker.cached?.data ?? this.feeds.docker.active;
+    const microsoft = this.feeds.microsoft.cached?.data;
     const officialIncremental = !!official && official === this.feeds.official.active;
     const dockerIncremental = !!docker && docker === this.feeds.docker.active;
     const indexed = this.indexed;
     const now = Date.now();
-    if (indexed && indexed.official === official && indexed.docker === docker &&
+    if (indexed && indexed.official === official && indexed.docker === docker && indexed.microsoft === microsoft &&
       indexed.officialIncremental === officialIncremental && indexed.dockerIncremental === dockerIncremental) {
       if (indexed.officialRevision === official?.revision && indexed.dockerRevision === docker?.revision) return indexed.catalog;
       if ((officialIncremental || dockerIncremental) && (indexed.officialRevision ?? 0) > 0 &&
         now - indexed.indexedAt < INDEX_UPDATE_MS) return indexed.catalog;
     }
-    const catalog = makeCatalog(official, docker);
+    const catalog = makeCatalog(official, docker, microsoft);
     this.indexed = { official, officialRevision: official?.revision, officialIncremental,
-      docker, dockerRevision: docker?.revision, dockerIncremental, indexedAt: now, catalog };
+      docker, dockerRevision: docker?.revision, dockerIncremental, microsoft, indexedAt: now, catalog };
     return catalog;
   }
 }

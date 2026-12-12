@@ -1,6 +1,7 @@
 export const IPC = {
   vaultProvider: { run: "omni:vault-provider:run" },
-  mcpLibrary: { search: "omni:mcp-library:search", suggest: "omni:mcp-library:suggest", stage: "omni:mcp-library:stage" },
+  mcpLibrary: { search: "omni:mcp-library:search", suggest: "omni:mcp-library:suggest", stage: "omni:mcp-library:stage",
+    browseM8ven: "omni:mcp-library:m8ven-browse", checkM8ven: "omni:mcp-library:m8ven-check" },
   desktopUpdates: { get: "omni:desktop-updates:get", check: "omni:desktop-updates:check", download: "omni:desktop-updates:download",
     savePackage: "omni:desktop-updates:save-package", install: "omni:desktop-updates:install", setAutomatic: "omni:desktop-updates:set-automatic", changed: "omni:desktop-updates:changed" },
   sideChat: {

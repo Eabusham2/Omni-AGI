@@ -618,6 +618,8 @@ const api: OmniApi = {
   mcp: {
     ...(!hostedRenderer ? {
       searchLibrary: (request: import("../shared/mcpLibrary").McpLibraryQuery) => invoke<import("../shared/mcpLibrary").McpLibraryPage>(IPC.mcpLibrary.search, request),
+      browseM8ven: (request: { query: string }) => invoke<void>(IPC.mcpLibrary.browseM8ven, request),
+      checkM8ven: (request: { id: string; identifier: string }) => invoke<import("../shared/mcpLibrary").M8venReport>(IPC.mcpLibrary.checkM8ven, request),
       suggestLibrary: (request: { query: string }) => invoke<import("../shared/mcpLibrary").McpLibrarySuggestions>(IPC.mcpLibrary.suggest, request),
       stageLibrary: (request: { id: string }) => invoke<import("../shared/mcpLibrary").McpLibraryStageResult>(IPC.mcpLibrary.stage, request)
     } : {}),

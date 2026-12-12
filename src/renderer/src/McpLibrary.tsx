@@ -1,12 +1,12 @@
 import { useEffect, useId, useRef, useState } from "react";
-import { MCP_LIBRARY_CATEGORIES, type McpLibraryApi, type McpLibraryCategory, type McpLibraryEntry, type McpLibraryPage,
+import { MCP_LIBRARY_CATEGORIES, type M8venReport, type McpLibraryApi, type McpLibraryCategory, type McpLibraryEntry, type McpLibraryPage,
   type McpLibraryQuery, type McpLibraryStageResult, type McpLibrarySuggestions } from "../../shared/mcpLibrary";
 import { MCP_LIBRARY_CHANGED_EVENT } from "./connectedAppPresentation";
 import "./connectedApps.css";
 import "./mcpLibrary.css";
 
 const SOURCE_NAMES: Record<McpLibraryEntry["source"], string> = {
-  official: "Official MCP Registry", docker: "Docker MCP Catalog", reviewed: "Reviewed in Omni",
+  official: "Official MCP Registry", docker: "Docker MCP Catalog", microsoft: "Microsoft MCP Center", reviewed: "Reviewed in Omni",
   "reviewed+official": "Reviewed in Omni · Official MCP Registry", configured: "Saved app-wide"
 };
 const SOURCE_STATUS = { syncing: "Indexing", ready: "Up to date", stale: "Cached", unavailable: "Unavailable" };
@@ -26,7 +26,7 @@ function sourceNames(entry: McpLibraryEntry): string {
 function catalogStatus(page: McpLibraryPage) {
   switch (page.status) {
     case "syncing": return "Indexing public catalogs. More listings will appear as they become available.";
-    case "stale": return "Using cached catalog entries. Results may be incomplete or out of date. Refresh to try again.";
+    case "stale": return "Some sources are offline or using cached catalog entries. Refresh to try again.";
     case "unavailable": return "Public catalogs are unavailable. Reviewed and saved entries may still be shown.";
     case "ready": return "Catalog up to date.";
   }
@@ -51,6 +51,8 @@ export function McpLibrary({ api, active }: { api?: Partial<McpLibraryApi>; acti
   const [staging, setStaging] = useState("");
   const [outcomes, setOutcomes] = useState(() => new Map<string, StageState>());
   const [documentationError, setDocumentationError] = useState("");
+  const [directory, setDirectory] = useState<"opening" | "failed">();
+  const [check, setCheck] = useState<{ id: string; identifier: string; result: M8venReport | "pending" | "failed" }>();
   const refreshIntent = useRef<Request | undefined>(undefined), helperSequence = useRef(0);
   const helperPending = useRef(false), stagePending = useRef(false), mounted = useRef(false);
   const reviewHeading = useRef<HTMLHeadingElement>(null), reviewTrigger = useRef<HTMLButtonElement | null>(null);
@@ -70,6 +72,26 @@ export function McpLibrary({ api, active }: { api?: Partial<McpLibraryApi>; acti
     ?? suggestions.find(item => item.entry.id === selectedId)?.entry ?? selected;
   const stage = entry && staging !== entry.id ? outcomes.get(entry.id) : undefined;
   const docs = documentationLink(entry?.documentationUrl);
+  const report = check && check.id === entry?.id && check.identifier === entry.m8venIdentifier ? check.result : undefined;
+  const openDirectory = async () => {
+    if (!api?.browseM8ven || directory === "opening") return;
+    setDirectory("opening");
+    try { await api.browseM8ven({ query: request.query }); setDirectory(undefined); }
+    catch { setDirectory("failed"); }
+  };
+  const checkListing = async () => {
+    if (!api?.checkM8ven || !entry?.m8venIdentifier || check?.result === "pending") return;
+    const target = { id: entry.id, identifier: entry.m8venIdentifier };
+    setCheck({ ...target, result: "pending" });
+    try { setCheck({ ...target, result: await api.checkM8ven(target) }); }
+    catch { setCheck({ ...target, result: "failed" }); }
+  };
+  const openLink = (event: React.MouseEvent<HTMLAnchorElement>, link: string) => {
+    const open = window.omni?.window?.openExternal;
+    if (!open || !entry) return;
+    event.preventDefault(); setDocumentationError("");
+    void open(link).catch(() => { if (mounted.current) setDocumentationError(entry.id); });
+  };
 
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   useEffect(() => {
@@ -84,7 +106,7 @@ export function McpLibrary({ api, active }: { api?: Partial<McpLibraryApi>; acti
           ...(request.category ? { category: request.category } : {}), ...(refresh ? { refresh: true } : {}) });
         if (!live) return;
         setResult({ request, page: value });
-        if (value.status === "syncing" || value.sourceStatuses?.official === "syncing" || value.sourceStatuses?.docker === "syncing") {
+        if (value.status === "syncing" || Object.values(value.sourceStatuses ?? {}).includes("syncing")) {
           timer = setTimeout(() => void read(), CATALOG_POLL_MS);
         }
       } catch {
@@ -109,6 +131,7 @@ export function McpLibrary({ api, active }: { api?: Partial<McpLibraryApi>; acti
     if (query === request.query) return;
     helperSequence.current++;
     setHelper(undefined);
+    setDirectory(current => current === "opening" ? current : undefined);
     clearReview();
     setRequest({ ...request, query, offsets: [0], debounce: true });
   };
@@ -161,18 +184,27 @@ export function McpLibrary({ api, active }: { api?: Partial<McpLibraryApi>; acti
         placeholder="Search servers, services or packages" disabled={!ready} autoComplete="off" aria-describedby={`${id}-search-scope`}
         onChange={event => changeSearch(event.currentTarget.value)} /></label>
       <button type="button" className="button button--secondary" disabled={!ready || loading} onClick={refresh}>Refresh catalog</button>
+      {api?.browseM8ven ? <button type="button" className="button button--secondary" aria-describedby={`${id}-directory`}
+        disabled={directory === "opening" || request.query.length > 100} onClick={() => void openDirectory()}>
+        {directory === "opening" ? "Opening M8ven…" : request.query ? "Search M8ven" : "Browse M8ven"}
+      </button> : null}
     </div>
     <div className="mcp-library__views">
       <div className="mcp-library__switch" role="group" aria-label="Catalog view">
         <button type="button" className="button button--ghost" disabled={!ready} aria-pressed={recommended}
           onClick={() => { if (!recommended) browse({ offsets: [0], view: "recommended", category: undefined }); }}>Recommended</button>
-        <button type="button" className="button button--ghost" disabled={!ready} aria-pressed={!recommended}
-          onClick={() => { if (recommended) browse({ offsets: [0], view: "all", category: undefined }); }}>Show all</button>
+        <button type="button" className="button button--ghost" disabled={!ready} aria-pressed={request.view === "all"}
+          onClick={() => { if (request.view !== "all") browse({ offsets: [0], view: "all", category: undefined }); }}>Show all</button>
+        <button type="button" className="button button--ghost" disabled={!ready} aria-pressed={request.view === "microsoft"}
+          onClick={() => { if (request.view !== "microsoft") browse({ offsets: [0], view: "microsoft", category: undefined }); }}>Microsoft MCP Center</button>
       </div>
-      <p id={`${id}-search-scope`} className="mcp-library__muted">Search scope: {recommended ? "Recommended listings" : "Full indexed catalog"}
+      <p id={`${id}-search-scope`} className="mcp-library__muted">Search scope: {recommended ? "Recommended listings" : request.view === "microsoft" ? "Microsoft MCP Center" : "Full indexed catalog"}
         {request.category ? ` · ${MCP_LIBRARY_CATEGORIES[request.category]}` : ""}</p>
     </div>
-    <p className="mcp-library__muted">Browse the Official MCP Registry, Docker MCP Catalog, reviewed connectors, and saved app-wide entries. A listing is not an endorsement or a connection.</p>
+    <p className="mcp-library__muted" id={`${id}-directory`}>Search the Official MCP Registry, Docker MCP Catalog, Microsoft MCP Center and saved connections.
+      {api?.browseM8ven ? " M8ven opens its live catalog separately and receives your search only when you click." : ""}
+      {api?.browseM8ven && request.query.length > 100 ? " Shorten your M8ven search to 100 characters." : ""}</p>
+    {directory === "failed" ? <p role="status">M8ven couldn’t open. The other catalogs are still available.</p> : null}
     {categories.length || request.category ? <div className="mcp-library__categories" role="group" aria-label="Catalog categories">
       <button type="button" className="button button--ghost" aria-pressed={!request.category}
         onClick={() => { if (request.category) browse({ offsets: [0], category: undefined }); }}>All categories</button>
@@ -196,7 +228,8 @@ export function McpLibrary({ api, active }: { api?: Partial<McpLibraryApi>; acti
     <p role="status" className="mcp-library__muted">{!ready ? "The MCP Library is unavailable in this connection."
       : loading ? "Reading catalog…" : failed ? "Could not read the catalog. Refresh catalog to try again."
         : page ? catalogStatus(page) : ""}</p>
-    {page?.sourceStatuses ? <p className="mcp-library__muted">Official MCP Registry: {SOURCE_STATUS[page.sourceStatuses.official]} · Docker MCP Catalog: {SOURCE_STATUS[page.sourceStatuses.docker]}</p> : null}
+    {page?.sourceStatuses ? <p className="mcp-library__muted">Official MCP Registry: {SOURCE_STATUS[page.sourceStatuses.official]} · Docker MCP Catalog: {SOURCE_STATUS[page.sourceStatuses.docker]}
+      {page.sourceStatuses.microsoft ? ` · Microsoft MCP Center: ${SOURCE_STATUS[page.sourceStatuses.microsoft]}` : ""}</p> : null}
     <div className={`mcp-library__layout${entry ? " mcp-library__layout--review" : ""}`}>
       <div className="mcp-library__lists">
         {featured.length ? <section className="mcp-library__featured" aria-labelledby={`${id}-featured`}><h3 id={`${id}-featured`}>Featured picks</h3>
@@ -231,13 +264,17 @@ export function McpLibrary({ api, active }: { api?: Partial<McpLibraryApi>; acti
           {entry.packages.length ? <><dt>Listed packages</dt><dd>{entry.packages.map(value => <code key={value}>{value}</code>)}</dd></> : null}
         </dl>
         {entry.review ? <p>{entry.review}</p> : null}
-        {docs ? <a href={docs} target="_blank" rel="noopener noreferrer" onClick={event => {
-          const open = window.omni?.window?.openExternal;
-          if (!open) return;
-          event.preventDefault(); setDocumentationError("");
-          void open(docs).catch(() => { if (mounted.current) setDocumentationError(entry.id); });
-        }}>Setup documentation</a> : null}
-        {documentationError === entry.id ? <p role="status">The documentation link could not open.</p> : null}
+        {docs ? <a href={docs} target="_blank" rel="noopener noreferrer" onClick={event => openLink(event, docs)}>Setup documentation</a> : null}
+        {api?.checkM8ven && entry.m8venIdentifier ? <>
+          <button type="button" className="button button--secondary" disabled={check?.result === "pending"}
+            aria-describedby={`${id}-check`} onClick={() => void checkListing()}>{report === "pending" ? "Checking…" : "Check on M8ven"}</button>
+          <small id={`${id}-check`} className="mcp-library__muted">Sends only <code>{entry.m8venIdentifier}</code> to M8ven. A project grade doesn’t verify this endpoint.</small>
+          {report === "failed" ? <p role="status">Couldn’t retrieve a matching M8ven report.</p> : null}
+          {typeof report === "object" ? <p role="status">M8ven: {[report.grade, report.verdict].filter(Boolean).join(" · ") || "No grade available."}
+            {report.reportUrl ? <> · <a href={report.reportUrl} target="_blank" rel="noopener noreferrer"
+              onClick={event => openLink(event, report.reportUrl!)}>View report</a></> : null}</p> : null}
+        </> : null}
+        {documentationError === entry.id ? <p role="status">The link could not open.</p> : null}
         {stage === "staged" ? <p role="status">Added app-wide. The new connection is disconnected and disabled. No tool permissions were granted.</p>
           : configured(entry) ? <p role="status">Already added app-wide. Connection and access are unchanged; manage them in Connected apps.</p>
             : canAdd(entry) ? <>

@@ -130,14 +130,20 @@ describe("complete sandbox-compatible Studio preload entry", () => {
   it("keeps MCP Library requests installation-wide and off hosted renderer bridges", async () => {
     const local = harness(), remote = harness(true, [REMOTE_HOST_CLIENT_ARGUMENT]);
     expect(remote.api?.mcp.searchLibrary).toBeUndefined();
+    expect(remote.api?.mcp.browseM8ven).toBeUndefined();
+    expect(remote.api?.mcp.checkM8ven).toBeUndefined();
     expect(remote.api?.mcp.suggestLibrary).toBeUndefined();
     expect(remote.api?.mcp.stageLibrary).toBeUndefined();
     const api = local.api!.mcp;
     await api.searchLibrary!({ query: "calendar", offset: 10 });
+    await api.browseM8ven!({ query: "calendar" });
+    await api.checkM8ven!({ id: "playwright", identifier: "https://github.com/microsoft/playwright-mcp" });
     await api.suggestLibrary!({ query: "help schedule an appointment" });
     await api.stageLibrary!({ id: "official:catalog-id" });
     expect(local.invoke.mock.calls).toEqual([
       [IPC.mcpLibrary.search, { query: "calendar", offset: 10 }],
+      [IPC.mcpLibrary.browseM8ven, { query: "calendar" }],
+      [IPC.mcpLibrary.checkM8ven, { id: "playwright", identifier: "https://github.com/microsoft/playwright-mcp" }],
       [IPC.mcpLibrary.suggest, { query: "help schedule an appointment" }],
       [IPC.mcpLibrary.stage, { id: "official:catalog-id" }]
     ]);

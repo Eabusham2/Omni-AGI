@@ -7,6 +7,7 @@ const docker = "https://api.github.com/repos/docker/mcp-registry/git/trees/main?
 // alternate endpoints and all unreviewed entries never become app presets.
 const identities: Record<string, { registry: string; docker?: string }> = {
   github: { registry: "io.github.github/github-mcp-server", docker: "github-official" },
+  "microsoft-learn": { registry: "com.microsoft/microsoft-learn-mcp", docker: "microsoft-learn" },
   notion: { registry: "com.notion/mcp", docker: "notion-remote" },
   linear: { registry: "app.linear/linear", docker: "linear" },
   "atlassian-rovo": { registry: "com.atlassian/atlassian-mcp-server", docker: "atlassian-remote" },

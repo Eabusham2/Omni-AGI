@@ -15,6 +15,25 @@ opens the same app-wide library. **Recommended** searches curated listings;
 choose **Show all** to search the full indexed catalog. Filter by category or
 open a listing to review its source, endpoint and setup instructions.
 
+**Microsoft MCP Center** filters the library to Microsoft's public catalog,
+including third-party servers. Matching endpoints appear once with their
+sources. For public documentation and code examples, choose **Microsoft Learn**;
+no sign-in is needed. For Outlook, Teams, OneDrive and SharePoint, choose
+**Microsoft 365 Work IQ**. Your organization must enable it and approve access.
+Use a delegated Work IQ token in **Advanced connection details** and replace
+it when it expires. **Microsoft Playwright** uses a separately installed local
+browser bridge.
+
+**Browse M8ven** opens the [live trust index](https://m8ven.ai/mcp) in an
+isolated window. With text in the search box, **Search M8ven** sends that
+query (up to 100 characters) only when clicked. The index isn't copied into
+the app. You can paste an `https://m8ven.ai/mcp/owner/repo` link into **Show all**
+to find indexed matches for that GitHub repository. On eligible listings,
+**Check on M8ven** sends the displayed public GitHub repository or npm package
+to M8ven for a summary. It doesn't send saved credentials or authorize a
+connector. A project grade doesn't verify a specific server deployment.
+For access from chat, add **M8ven Tool Check** and review its tool permissions.
+
 If you know the task but not the service name, enter a description and choose
 **Find with helper model**. This optional search sends your query and shortlisted
 public catalog entries to the global helper model selected in **Models**. It
@@ -53,7 +72,7 @@ the [official MCP Registry](https://github.com/modelcontextprotocol/registry) an
 [Docker's open MCP catalog](https://github.com/docker/mcp-registry). A connector
 listed in both appears once, with links to both sources. If either index is
 offline, the bundled templates still work. The catalog never runs registry
-commands, installs packages or sends your search or credentials to its indexes.
+commands or installs packages. Ordinary library searches stay local.
 
 You can also ask a brain to “find a Notion connector and set it up.” With its
 **Omni interface settings** (`studio.configure`) permission, it can inspect

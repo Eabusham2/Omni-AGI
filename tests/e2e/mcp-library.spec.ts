@@ -33,6 +33,26 @@ async function openLibrary(page: Page) {
   await page.getByRole("tab", { name: "MCP Library", exact: true }).click();
 }
 
+test("M8ven browsing and project checks are separate explicit actions, never a connection", async ({ page }) => {
+  await openLibrary(page);
+  await expect(page.getByRole("button", { name: "Browse M8ven" })).toBeVisible();
+  await search(page).fill("notes");
+  await page.getByRole("button", { name: /Fixture Notes/ }).click();
+  expect((await calls(page)).filter(call => call.operation.includes("m8ven"))).toEqual([]);
+  await page.getByRole("button", { name: "Search M8ven" }).click();
+  await page.getByRole("button", { name: "Check on M8ven" }).click();
+  await expect(page.getByText(/M8ven: B · Caution/)).toBeVisible();
+  await expect(page.getByRole("link", { name: "View report" })).toHaveAttribute("href", "https://m8ven.ai/mcp/fixture/notes");
+  expect((await calls(page)).filter(call => call.operation.includes("m8ven") || call.operation === "stage")).toEqual([
+    { operation: "browse-m8ven", input: { query: "notes" } },
+    { operation: "check-m8ven", input: { id: "fixture-notes", identifier: "https://github.com/fixture/notes" } }
+  ]);
+  const microsoft = page.getByRole("button", { name: "Microsoft MCP Center" });
+  await microsoft.click();
+  await expect(microsoft).toHaveAttribute("aria-pressed", "true");
+  await expect.poll(async () => (await calls(page)).at(-1)).toEqual({ operation: "search", input: { query: "notes", offset: 0, view: "microsoft" } });
+});
+
 test("browses and refreshes public pages without losing the About you draft", async ({ page }) => {
   await page.getByRole("button", { name: "Personalization", exact: true }).click();
   await page.getByLabel("Full name", { exact: true }).fill("Unsaved fixture name");

@@ -7,6 +7,7 @@ import type { UserProfileApi } from "../../src/shared/userProfile";
 import "../../src/renderer/src/styles.css";
 
 const notes: McpLibraryEntry = { id: "fixture-notes", label: "Fixture Notes", description: "Synthetic public notes connector.", source: "reviewed+official",
+  m8venIdentifier: "https://github.com/fixture/notes",
   registryNames: ["example.fixture/notes"], version: "2.0.0", url: "https://fixture.invalid/notes/mcp", transport: "http", packages: [], canStage: true,
   documentationUrl: "https://fixture.invalid/notes/setup", review: "Reviewed scope: read public notes.", category: "productivity", recommended: true };
 const local: McpLibraryEntry = { id: "fixture-local", label: "Fixture Package", description: "Synthetic package listing.", source: "official",
@@ -27,6 +28,11 @@ const profile: UserProfileApi = {
 };
 Object.assign(window, {
   omni: { userProfile: profile, mcp: {
+    browseM8ven: async (input: { query: string }) => { calls.push({ operation: "browse-m8ven", input }); },
+    checkM8ven: async (input: { id: string; identifier: string }) => {
+      calls.push({ operation: "check-m8ven", input });
+      return { identifier: input.identifier, grade: "B", verdict: "Caution", reportUrl: "https://m8ven.ai/mcp/fixture/notes" };
+    },
     searchLibrary: async (input: McpLibraryQuery): Promise<McpLibraryPage> => {
       calls.push({ operation: "search", input });
       const query = input.query?.trim().toLowerCase() ?? "", offset = input.offset ?? 0;

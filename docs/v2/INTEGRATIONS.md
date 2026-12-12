@@ -183,6 +183,15 @@ You can ask for these actions directly in chat. Their availability depends on th
 
 For common time and calculation examples, see [Everyday utilities](everyday-utilities.md). For files, clipboard and environment setup, see [File tools](file-tools.md), [Clipboards](clipboard.md), [Managed environments](managed-environments.md) and [Administrator access](administrator-access.md).
 
+### Run a terminal command
+
+In **Tools & permissions**, check **System shell** (Ask by default). For example,
+ask in chat: “Run `git status --short` in my project folder and explain the
+output.” Give the full folder path. Review the command and working directory
+before approving. Commands run on the computer hosting the brain, using
+PowerShell on Windows or `/bin/sh` on macOS and Linux, not on a linked phone.
+Administrator access is a separate permission and starts off.
+
 ### Attach or learn from a file
 
 **Attach** adds material to the current task. **Learn** starts the learning workflow. Attaching a file or folder does not automatically create a dataset-learning job.

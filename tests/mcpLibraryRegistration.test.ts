@@ -61,10 +61,16 @@ it("only stages the main-owned endpoint shown at confirmation, never an endpoint
   const dispose = registerMcpLibraryIpc({
     ipc: { handle: (channel, handler) => { handlers.set(channel, handler); }, removeHandler: channel => { handlers.delete(channel); } },
     requireTrustedSender: caller => { if (caller !== event) throw new Error("untrusted window"); },
-    page, entry, stage, confirm,
+    page, entry, stage, confirm, browseM8ven: async () => undefined,
     suggest: async () => ({ suggestions: [] })
   });
   const search = handlers.get(IPC.mcpLibrary.search)!;
+  const browse = handlers.get(IPC.mcpLibrary.browseM8ven)!;
+  expect(() => browse(event, { query: "x".repeat(101) })).toThrow(/100 characters/);
+  expect(() => browse(event, { query: "notes", url: "https://wrong.example" })).toThrow("Invalid MCP Library request");
+  expect(() => browse({} as Electron.IpcMainInvokeEvent, { query: "" })).toThrow("untrusted window");
+  await expect(handlers.get(IPC.mcpLibrary.checkM8ven)!(event, { id: remote.id, identifier: "other/package" }))
+    .rejects.toThrow("Review the current listing");
   await expect(search(event, { view: "recommended", category: "developer" })).resolves.toMatchObject({ total: 1 });
   expect(page).toHaveBeenCalledExactlyOnceWith({ view: "recommended", category: "developer" });
   expect(() => search(event, { view: "recommended", category: "constructor" })).toThrow(/Invalid MCP Library page/);

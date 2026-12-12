@@ -3490,6 +3490,8 @@ export interface OmniApi {
   };
   mcp: {
     searchLibrary?: import("./mcpLibrary").McpLibraryApi["searchLibrary"];
+    browseM8ven?: import("./mcpLibrary").McpLibraryApi["browseM8ven"];
+    checkM8ven?: import("./mcpLibrary").McpLibraryApi["checkM8ven"];
     suggestLibrary?: import("./mcpLibrary").McpLibraryApi["suggestLibrary"];
     stageLibrary?: import("./mcpLibrary").McpLibraryApi["stageLibrary"];
     tasks?: import("./mcpTasks").McpTasksApi;
