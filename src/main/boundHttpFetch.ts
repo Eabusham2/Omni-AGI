@@ -1,14 +1,29 @@
-import { request as httpRequest, type IncomingMessage, type RequestOptions } from "node:http";
-import { request as httpsRequest } from "node:https";
+import { Agent as HttpAgent, request as httpRequest, type IncomingMessage, type RequestOptions } from "node:http";
+import { Agent as HttpsAgent, request as httpsRequest } from "node:https";
 import { isIP, type Socket } from "node:net";
 import { Readable } from "node:stream";
 import type { ReadableStream as NodeReadableStream } from "node:stream/web";
-import { checkServerIdentity, type PeerCertificate } from "node:tls";
 import {
   createBrotliDecompress,
   createGunzip,
   createInflate
 } from "node:zlib";
+
+// Node normally pools by origin, without accounting for a custom lookup.
+// Partition both sockets and TLS sessions by the full approved address set.
+type BoundOptions = RequestOptions & { addressKey?: string };
+function pinnedAgent(agent: HttpAgent): HttpAgent {
+  const getName = agent.getName.bind(agent);
+  agent.getName = (options: BoundOptions = {}) => {
+    if (!options.addressKey) throw new Error("Missing approved remote addresses.");
+    return `${getName(options)}|${options.addressKey}`;
+  };
+  return agent;
+}
+
+const pool = { keepAlive: true, timeout: 5_000, maxFreeSockets: 4, maxTotalSockets: 128, autoSelectFamily: true };
+const httpAgent = pinnedAgent(new HttpAgent(pool));
+const httpsAgent = pinnedAgent(new HttpsAgent(pool));
 
 function canonicalAddress(address: string): string {
   const normalized = address
@@ -61,16 +76,21 @@ function knownBodyLength(body: BodyInit | null | undefined): number | undefined 
 }
 
 /**
- * Sends one request directly to an address approved for this URL. The URL's
- * hostname remains the HTTP Host and HTTPS certificate/SNI identity.
+ * Node can try alternate approved addresses while connecting a single socket.
+ * Never retry the HTTP request itself: a POST may already have taken effect.
  */
-export async function fetchBoundToAddress(
+export async function fetchBoundToAddresses(
   url: URL,
   init: RequestInit,
-  approvedAddress: string
+  approvedAddresses: readonly string[]
 ): Promise<Response> {
-  const address = canonicalAddress(approvedAddress);
+  const approved = new Set(approvedAddresses.map(canonicalAddress));
   const originalHostname = url.hostname.replace(/^\[|\]$/g, "");
+  // Literal hosts bypass Node's lookup hook entirely.
+  if (!approved.size || (isIP(originalHostname) && !approved.has(canonicalAddress(originalHostname)))) {
+    throw new Error("The URL does not have an approved remote address.");
+  }
+  const candidates = Array.from(approved, address => ({ address, family: isIP(address) }));
   const request = new Request(url, { ...init, redirect: "manual" });
   const headers = new Headers(request.headers);
   // A caller cannot replace the hostname whose DNS and certificate policy was checked.
@@ -94,20 +114,21 @@ export async function fetchBoundToAddress(
       cleanup();
       reject(error);
     };
-    const options: RequestOptions = {
+    const options: BoundOptions = {
       protocol: url.protocol,
-      hostname: address,
+      // Retain the real hostname for Host, SNI and Node's certificate check.
+      hostname: originalHostname,
       port: url.port ? Number(url.port) : undefined,
       path: `${url.pathname}${url.search}`,
       method: request.method,
       headers: serializedHeaders,
-      // Never reuse a socket selected for a previous DNS decision.
-      agent: false,
-      ...(url.protocol === "https:" ? {
-        servername: isIP(originalHostname) === 0 ? originalHostname : undefined,
-        checkServerIdentity: (_hostname: string, certificate: PeerCertificate) =>
-          checkServerIdentity(originalHostname, certificate)
-      } : {})
+      agent: url.protocol === "https:" ? httpsAgent : httpAgent,
+      addressKey: [...approved].sort().join(","),
+      lookup: (_host, { all }, callback) => {
+        if (all) process.nextTick(callback, null, candidates);
+        else process.nextTick(callback, null, candidates[0]!.address, candidates[0]!.family);
+      },
+      ...(url.protocol === "https:" ? { rejectUnauthorized: true } : {})
     };
     const receive = (message: IncomingMessage): void => {
       response = message;
@@ -143,7 +164,7 @@ export async function fetchBoundToAddress(
     outgoing.once("socket", (socket: Socket) => {
       const verifyPeer = (): void => {
         try {
-          if (!socket.remoteAddress || canonicalAddress(socket.remoteAddress) !== address) {
+          if (!socket.remoteAddress || !approved.has(canonicalAddress(socket.remoteAddress))) {
             outgoing.destroy(new Error("The connected peer did not match the approved remote address."));
           }
         } catch (error) {

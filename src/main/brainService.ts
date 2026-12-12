@@ -63,7 +63,7 @@ import { completedChatToolObservationPayload, createChatToolObservation, type Ch
 import { bestWorkDeferredAgentArguments, isBestWorkDeferredAgent, issueBestWorkDeferredEffect,
   requireBestWorkDeferredDispatch, requireBestWorkDeferredEffect, retireBestWorkDeferredEffect, type BestWorkDeferredEffect } from "./bestWorkDeferredEffect";
 import { readWebImageActionEvidence } from "./webImageService";
-import { fetchBoundToAddress } from "./boundHttpFetch";
+import { fetchBoundToAddresses } from "./boundHttpFetch";
 import type { WebImageSelection } from "../shared/webImages";
 import { CompletedActionEvidenceStore, actualTerminalToolOutcome, actionEvidenceFileHash, validateActionEvidenceReceipt,
   type CompletedActionEvidenceJob, type CompletedActionEvidenceReceipt } from "./completedActionEvidence";
@@ -4027,7 +4027,7 @@ export async function safeFetch(
     allowLoopback?: boolean;
     /** Test-only seams; production always uses system DNS and the bound transport. */
     resolveHostname?: SafeRemoteUrlOptions["resolveHostname"];
-    request?: typeof fetchBoundToAddress;
+    request?: typeof fetchBoundToAddresses;
   } = {}
 ): Promise<Response> {
   let current = initialUrl;
@@ -4047,11 +4047,10 @@ export async function safeFetch(
     let response: Response;
     try {
       init.signal?.throwIfAborted();
-      const approvedAddress = resolution.addresses[0]!;
-      response = await (hooks.request ?? fetchBoundToAddress)(
+      response = await (hooks.request ?? fetchBoundToAddresses)(
         current,
         { ...init, redirect: "manual" },
-        approvedAddress
+        resolution.addresses
       );
       await hooks.afterResponse?.(current, response);
     } finally {

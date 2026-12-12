@@ -51,7 +51,7 @@ describe("MCP account authorization", () => {
       if (url === "https://login.example/revoke") return new Response(null, { status: 200 });
       throw new Error(`Unexpected fixture endpoint ${url}`);
     });
-    const validateNetwork = vi.fn(async () => undefined);
+    const validateNetwork = vi.fn(async (_url: URL, _allowLoopback: boolean) => undefined);
     const protectedFetch = async (url: URL, init: RequestInit, allowLoopback: boolean): Promise<Response> => {
       await validateNetwork(url, allowLoopback);
       return fetcher(url.href, init);
