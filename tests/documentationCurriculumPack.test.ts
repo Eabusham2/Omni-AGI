@@ -34,7 +34,7 @@ describe("versioned ordinary documentation curriculum", () => {
     const pack = declaredDocumentationCurriculumPack();
     expect(pack).toMatchObject({
       format: "omni-ordinary-document-curriculum",
-      version: 52,
+      version: 53,
       id: "omni-v2-user-documentation-35",
       ordinaryNeuralLearning: true,
       hiddenPrompt: false,
@@ -88,7 +88,10 @@ describe("versioned ordinary documentation curriculum", () => {
       hardwareTier: "micro",
       modalities: [],
       origin: "ground-up"
-    }, []);
+    }, [
+      { kind: "selection", selectionId: "ordinary" },
+      { kind: "selection", selectionId: "sft-01234567-0000-4000-8000-0123456789ab" }
+    ]);
     await plans.foundationReady(brain.id);
 
     const service = new BrainService(
@@ -147,6 +150,8 @@ describe("versioned ordinary documentation curriculum", () => {
       value: ordinaryLearn
     });
 
+    await expect(service.teachInitialDocumentation(brain.id)).rejects.toThrow(/completed, owned/);
+    await plans.taskState(brain.id, "ordinary", "complete");
     const first = await service.teachInitialDocumentation(brain.id);
     const retried = await service.teachInitialDocumentation(brain.id);
     const currentPack = declaredDocumentationCurriculumPack();

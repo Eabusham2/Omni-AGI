@@ -95,7 +95,10 @@ describe("exact built-in finishing replay", () => {
     await repository.initialize();
     const brain = await repository.create({ ...DEFAULT_CONFIG, name: "Replay receipt fixture" }, { initializing: true });
     const plans = new BuildInitializationPlanStore(repository);
-    await plans.create(brain.id, { hardwareTier: "micro", modalities: [], origin: "ground-up" }, []);
+    await plans.create(brain.id, { hardwareTier: "micro", modalities: [], origin: "ground-up" }, [
+      { kind: "selection", selectionId: "ordinary" },
+      { kind: "selection", selectionId: "sft-01234567-0000-4000-8000-0123456789ab" }
+    ]);
     const engine = new EventEmitter() as EngineSupervisor;
     let publish = false;
     const request = vi.fn(async (method: string, params: { pack: { sha256: string }; storagePath: string }) => {
@@ -115,6 +118,9 @@ describe("exact built-in finishing replay", () => {
     await expect(service.teachInitialNativeCurriculumReplay(brain.id)).rejects.toThrow(/completed, owned/i);
     expect(request).not.toHaveBeenCalled();
     await plans.foundationReady(brain.id);
+    await expect(service.teachInitialNativeCurriculumReplay(brain.id)).rejects.toThrow(/completed, owned/i);
+    await plans.taskState(brain.id, "ordinary", "complete");
+    await expect(service.teachInitialCapabilities(brain.id)).rejects.toThrow(/completed, owned/i);
     await expect(service.teachInitialNativeCurriculumReplay(brain.id)).rejects.toThrow(/actual committed native receipt/i);
     publish = true;
     await expect(service.teachInitialNativeCurriculumReplay(brain.id)).resolves.toMatchObject({ recordsVisited: 67 });

@@ -60,6 +60,8 @@ export interface BuildInitializationPlan {
   schemaVersion: 1;
   brainId: string;
   phase: "foundation" | "initial-learning" | "failed";
+  /** Absent on older builds, which must finish in their original order. */
+  sharedLessons?: "pending" | "complete";
   attempt: number;
   foundation: InitialFoundationPlan;
   tasks: InitialLearningTask[];
@@ -71,6 +73,19 @@ export interface BuildInitializationPlan {
     failedAt: string;
     retryable: true;
   };
+}
+
+export function isInitialSft(task: InitialLearningTask): boolean {
+  // Claiming a shared file can replace selectionId with a consumer reference.
+  // Its task ID remains the original selection ID throughout recovery.
+  return task.kind === "selection" && isSftSelectionId(task.id);
+}
+
+export function canTeachSharedLessons(plan: BuildInitializationPlan): boolean {
+  return plan.phase === "initial-learning" && plan.sharedLessons !== "complete" &&
+    plan.tasks.every(task => plan.sharedLessons === "pending" && isInitialSft(task)
+      ? task.state === "pending" && task.kind === "selection" && !task.manifestId
+      : task.state === "complete");
 }
 
 function normalizedHttpUrl(value: string): string {
@@ -230,6 +245,17 @@ function normalizePlan(value: unknown, expectedBrainId: string): BuildInitializa
     throw new Error("The initialization recovery plan is invalid.");
   }
   const tasks = input.tasks.map((task) => normalizeTask(task, expectedBrainId));
+  const sharedLessons = input.sharedLessons;
+  if (sharedLessons !== undefined) {
+    const firstSft = tasks.findIndex(isInitialSft);
+    if ((sharedLessons !== "pending" && sharedLessons !== "complete") ||
+        (firstSft >= 0 && tasks.slice(firstSft).some(task => !isInitialSft(task))) ||
+        (sharedLessons === "pending" && tasks.some(task => isInitialSft(task) && task.state !== "pending")) ||
+        (sharedLessons === "complete" && (input.phase === "foundation" ||
+          tasks.some(task => !isInitialSft(task) && task.state !== "complete")))) {
+      throw new Error("The saved initial learning order is inconsistent with its source progress.");
+    }
+  }
   if (new Set(tasks.map((task) => task.id)).size !== tasks.length) {
     throw new Error("The initialization recovery plan contains duplicate tasks.");
   }
@@ -256,6 +282,7 @@ function normalizePlan(value: unknown, expectedBrainId: string): BuildInitializa
     schemaVersion: 1,
     brainId: expectedBrainId,
     phase: input.phase as BuildInitializationPlan["phase"],
+    ...(sharedLessons !== undefined ? { sharedLessons } : {}),
     attempt: Number(input.attempt),
     foundation: normalizeFoundation(input.foundation),
     tasks,
@@ -338,6 +365,7 @@ export class BuildInitializationPlanStore {
         schemaVersion: 1,
         brainId,
         phase: "foundation",
+        sharedLessons: "pending",
         attempt: 1,
         foundation,
         tasks,

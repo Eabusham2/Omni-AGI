@@ -6598,15 +6598,14 @@ export class BrainService {
     brainId: string,
     suppliedPack: DocumentationCurriculumPack = declaredDocumentationCurriculumPack()
   ): Promise<DocumentationCurriculumReceipt> {
-    const { BuildInitializationPlanStore } = await import("./buildInitializationPlan");
+    const { BuildInitializationPlanStore, canTeachSharedLessons } = await import("./buildInitializationPlan");
     const plans = new BuildInitializationPlanStore(this.repository);
     const plan = await plans.get(brainId);
     const brain = await this.repository.get(brainId);
     if (
       brain.readiness.state !== "initializing" ||
       !plan ||
-      plan.phase !== "initial-learning" ||
-      plan.tasks.some((task) => task.state !== "complete")
+      !canTeachSharedLessons(plan)
     ) {
       throw new Error(
         "Initial documentation learning requires this Build's completed, owned initial-learning plan."
@@ -6644,8 +6643,7 @@ export class BrainService {
       if (
         current.readiness.state !== "initializing" ||
         !currentPlan ||
-        currentPlan.phase !== "initial-learning" ||
-        currentPlan.tasks.some((task) => task.state !== "complete")
+        !canTeachSharedLessons(currentPlan)
       ) {
         throw new Error("The Build owner changed before initial documentation learning.");
       }
@@ -6725,7 +6723,8 @@ export class BrainService {
     const { BuildInitializationPlanStore } = await import("./buildInitializationPlan");
     const plan = await new BuildInitializationPlanStore(this.repository).get(brainId);
     const brain = await this.repository.get(brainId);
-    if (brain.readiness.state !== "initializing" || !plan || plan.phase !== "initial-learning" || plan.tasks.some(task => task.state !== "complete"))
+    if (brain.readiness.state !== "initializing" || !plan || plan.phase !== "initial-learning" ||
+        plan.sharedLessons === "pending" || plan.tasks.some(task => task.state !== "complete"))
       throw new Error("Initial tool teaching requires this Build's completed, owned initial-learning plan.");
     const format = brain.config.nativeArchitecture?.formatVersion;
     const [pack, ...supplements] = initialCapabilityCurriculumPacks(weightLessonFormat(format));
@@ -6748,17 +6747,16 @@ export class BrainService {
   }
 
   async teachInitialNativeCurriculumReplay(brainId: string): Promise<NonNullable<LearningTask["capabilityPack"]>["receipt"]> {
-    const { BuildInitializationPlanStore } = await import("./buildInitializationPlan");
+    const { BuildInitializationPlanStore, canTeachSharedLessons } = await import("./buildInitializationPlan");
     const plans = new BuildInitializationPlanStore(this.repository);
     const authorize = async (): Promise<void> => {
       const [brain, plan] = await Promise.all([this.repository.get(brainId), plans.get(brainId)]);
-      if (brain.readiness.state !== "initializing" || !plan || plan.phase !== "initial-learning"
-          || plan.tasks.some(task => task.state !== "complete")) {
+      if (brain.readiness.state !== "initializing" || !plan || !canTeachSharedLessons(plan)) {
         throw new Error("The exact built-in finishing replay requires this Build's completed, owned initial-learning plan.");
       }
     };
     await authorize();
-    // The preceding documentation/capability steps already explicitly loaded
+    // The preceding documentation step already explicitly loaded
     // this Build. Reuse that owner; do not re-finalize its now-learned origin.
     const pack = declaredInitialNativeCurriculumReplay();
     const receipt = await this.commitSupplementaryCapabilities(brainId, pack, new AbortController().signal, authorize);

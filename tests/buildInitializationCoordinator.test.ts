@@ -191,7 +191,7 @@ describe("main-authoritative initialization recovery", () => {
     await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
   });
 
-  it("runs each ordered SFT set after ordinary sources and before the built-in tail", async () => {
+  it("finishes shared learning before the ordered SFT sets and tunes tool heads last", async () => {
     const harness = await makeHarness();
     roots.push(harness.root);
     const a = "sft-01234567-0000-4000-8000-0123456789ab";
@@ -206,8 +206,37 @@ describe("main-authoritative initialization recovery", () => {
     expect(harness.service.previewDataset.mock.calls.map(call => call[1])).toEqual(
       ["ordinary", "profile", b, a].map(id => [join(harness.root, id + ".jsonl")]));
     expect(harness.service.ingestManifest.mock.calls.map(call => call[2])).toEqual(["pretrain", "pretrain", "encode", "encode"]);
-    expect(harness.service.teachInitialNativeCurriculumReplay.mock.invocationCallOrder[0]).toBeGreaterThan(
-      harness.service.ingestManifest.mock.invocationCallOrder.at(-1)!);
+    const visits = harness.service.ingestManifest.mock.invocationCallOrder;
+    const docs = harness.service.teachInitialDocumentation.mock.invocationCallOrder;
+    const replay = harness.service.teachInitialNativeCurriculumReplay.mock.invocationCallOrder;
+    expect(docs).toHaveLength(1);
+    expect(replay).toHaveLength(1);
+    expect(visits[1]).toBeLessThan(docs[0]!);
+    expect(docs[0]).toBeLessThan(replay[0]!);
+    expect(replay[0]).toBeLessThan(visits[2]!);
+    expect(visits[3]).toBeLessThan(harness.service.teachInitialCapabilities.mock.invocationCallOrder[0]!);
+  });
+
+  it("resumes interrupted SFT without running shared lessons again", async () => {
+    const harness = await makeHarness();
+    roots.push(harness.root);
+    const id = "sft-01234567-0000-4000-8000-0123456789ac";
+    const now = new Date().toISOString();
+    await harness.selections.put({ id, kind: "files", label: "SFT", itemCount: 1,
+      paths: [join(harness.root, id + ".jsonl")], state: "selected", createdAt: now, updatedAt: now });
+    harness.service.ingestManifest.mockRejectedValueOnce(new Error("Interrupted SFT"));
+    await expect(harness.coordinator.create(request(id))).rejects.toThrow("Interrupted SFT");
+    const [summary] = await harness.repository.list();
+    expect(harness.service.teachInitialDocumentation).toHaveBeenCalledTimes(1);
+    expect(harness.service.teachInitialNativeCurriculumReplay).toHaveBeenCalledTimes(1);
+    expect(harness.service.teachInitialCapabilities).not.toHaveBeenCalled();
+    const restarted = new BuildInitializationCoordinator(harness.repository,
+      harness.service as unknown as BrainService, harness.jobs, harness.selections);
+    expect((await restarted.retry(summary!.id)).readiness.state).toBe("ready");
+    expect(harness.service.ingestManifest).toHaveBeenCalledTimes(2);
+    expect(harness.service.teachInitialDocumentation).toHaveBeenCalledTimes(1);
+    expect(harness.service.teachInitialNativeCurriculumReplay).toHaveBeenCalledTimes(1);
+    expect(harness.service.teachInitialCapabilities).toHaveBeenCalledTimes(1);
   });
 
   it("reports shared-worker ownership from the first create edge until handoff", async () => {
@@ -231,7 +260,7 @@ describe("main-authoritative initialization recovery", () => {
     );
   });
 
-  it("keeps chat closed until the exact built-in tail commits after documentation and supplementary packs", async () => {
+  it("keeps chat closed through the last tool lessons after a normal dataset, manuals and replay", async () => {
     const harness = await makeHarness();
     roots.push(harness.root);
     await harness.selections.put({ id: "tail-order-source", kind: "files", label: "selected dataset",
@@ -239,17 +268,17 @@ describe("main-authoritative initialization recovery", () => {
       createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() });
     let release!: () => void;
     const gate = new Promise<void>(resolve => { release = resolve; });
-    harness.service.teachInitialNativeCurriculumReplay.mockImplementation(async (brainId: string) => {
+    harness.service.teachInitialCapabilities.mockImplementation(async (brainId: string) => {
       expect(harness.service.ingestManifest).toHaveBeenCalledTimes(1);
       expect(harness.service.teachInitialDocumentation).toHaveBeenCalledTimes(1);
-      expect(harness.service.teachInitialCapabilities).toHaveBeenCalledTimes(1);
+      expect(harness.service.teachInitialNativeCurriculumReplay).toHaveBeenCalledTimes(1);
       expect((await harness.repository.get(brainId)).readiness.state).toBe("initializing");
       await gate;
-      return { recordsVisited: 67, fullCurriculumReplay: true };
+      return { candidateAccepted: true };
     });
     const creating = harness.coordinator.create(request("tail-order-source"));
     try {
-      await vi.waitFor(() => expect(harness.service.teachInitialNativeCurriculumReplay).toHaveBeenCalledTimes(1));
+      await vi.waitFor(() => expect(harness.service.teachInitialCapabilities).toHaveBeenCalledTimes(1));
       const [summary] = await harness.repository.list();
       expect((await harness.repository.get(summary!.id)).readiness.state).toBe("initializing");
       release();
@@ -257,11 +286,25 @@ describe("main-authoritative initialization recovery", () => {
     } finally { release(); await creating.catch(() => undefined); }
   });
 
-  it("leaves the completed source plan recoverable when the final built-in replay fails", async () => {
+  it("preserves the old finishing order when resuming a pre-upgrade plan", async () => {
+    const harness = await makeHarness();
+    roots.push(harness.root);
+    const brain = await harness.repository.create({ ...DEFAULT_CONFIG, name: "Prior build" }, { initializing: true });
+    await harness.plans.create(brain.id, foundation, []);
+    await harness.plans.foundationReady(brain.id);
+    await harness.plans.update(brain.id, plan => ({ ...plan, sharedLessons: undefined }));
+    expect((await harness.coordinator.complete(brain.id)).readiness.state).toBe("ready");
+    const capabilities = harness.service.teachInitialCapabilities.mock.invocationCallOrder[0]!;
+    expect(harness.service.teachInitialDocumentation.mock.invocationCallOrder[0]).toBeLessThan(capabilities);
+    expect(harness.service.teachInitialNativeCurriculumReplay.mock.invocationCallOrder[0]).toBeGreaterThan(capabilities);
+  });
+
+  it("leaves the completed source plan recoverable when the built-in replay fails", async () => {
     const harness = await makeHarness();
     roots.push(harness.root);
     harness.service.teachInitialNativeCurriculumReplay.mockRejectedValueOnce(new Error("tail did not commit"));
     await expect(harness.coordinator.create(request())).rejects.toThrow("tail did not commit");
+    expect(harness.service.teachInitialCapabilities).not.toHaveBeenCalled();
     const [summary] = await harness.repository.list();
     expect((await harness.repository.get(summary!.id)).readiness.state).not.toBe("ready");
     expect(await harness.plans.get(summary!.id)).toBeDefined();

@@ -9,6 +9,8 @@ import { BrainRepository } from "./brainRepository";
 import { BrainService, hasMiniPrimaryKvPreference, RuntimeJobManager } from "./brainService";
 import {
   BuildInitializationPlanStore,
+  canTeachSharedLessons,
+  isInitialSft,
   type BuildInitializationPlan,
   type InitialLearningTask,
   type InitialResourceReference
@@ -181,6 +183,19 @@ export class BuildInitializationCoordinator {
     finally { if (this.active.get(brainId) === operation) this.active.delete(brainId); }
   }
 
+  private async teachSharedLessons(plan: BuildInitializationPlan): Promise<void> {
+    // Both the manuals and the original 67 examples can update the shared
+    // language representation. Commit them before response-only fine-tuning.
+    if (!canTeachSharedLessons(plan)) throw new Error("Ordinary initial learning must finish before built-in lessons.");
+    await this.service.teachInitialDocumentation(plan.brainId);
+    await this.service.teachInitialNativeCurriculumReplay(plan.brainId);
+    await this.plans.update(plan.brainId, current => {
+      if (current.attempt !== plan.attempt || current.sharedLessons !== "pending" || !canTeachSharedLessons(current))
+        throw new Error("The initial learning plan changed during built-in lessons.");
+      return { ...current, sharedLessons: "complete" };
+    });
+  }
+
   private async completePlan(brain: BrainDocument, retireMini = hasMiniPrimaryKvPreference(brain.config)): Promise<BrainDocument> {
     const brainId = brain.id;
     if (brain.readiness.state === "ready") return brain;
@@ -192,18 +207,13 @@ export class BuildInitializationCoordinator {
     if (plan.tasks.some((task) => task.state !== "complete")) {
       throw new Error("Initial neural learning is still running or requires retry.");
     }
-    // Public manuals are ordinary attributable text learning, separate from
-    // the frozen origin curriculum and from declared action-head examples.
-    // Content-hash receipts make a lost acknowledgement safe to retry.
-    await this.service.teachInitialDocumentation(brainId);
-    // This is learning, not a readiness quiz. A declined candidate retains
-    // the prior native heads and its honest receipt; chat is not blocked on
-    // answering tool questions correctly.
+    // Without SFT, the shared lessons run immediately after ordinary study.
+    // A pre-upgrade plan may have already started its original finishing pass.
+    if (plan.sharedLessons === "pending") await this.teachSharedLessons(plan);
+    if (plan.sharedLessons === undefined) await this.service.teachInitialDocumentation(brainId);
+    // Fit the guarded action, route and argument heads to the final features.
     await this.service.teachInitialCapabilities(brainId);
-    // Repeat the exact frozen-origin examples through their ordinary memory,
-    // cortex and native-head learners, after all selected and built-in lessons.
-    // Its receipt and neural state must commit before chat can become Ready.
-    await this.service.teachInitialNativeCurriculumReplay(brainId);
+    if (plan.sharedLessons === undefined) await this.service.teachInitialNativeCurriculumReplay(brainId);
     // Commit the exact profile baseline only after its ordinary initial lesson
     // and all other initial learning succeeded, while the frozen source still
     // exists. A metadata refusal leaves initialization recoverable for retry.
@@ -345,6 +355,7 @@ export class BuildInitializationCoordinator {
       plan = await this.requiredPlan(brainId);
       const task = plan.tasks[index]!;
       if (task.state === "complete") continue;
+      if (plan.sharedLessons === "pending" && isInitialSft(task)) await this.teachSharedLessons(plan);
       await this.runTask(
         brainId,
         task,
