@@ -180,6 +180,7 @@ guarantees a better result.
 | **Voice** | Open call mode when the composer is empty and no reply is running. |
 | **Dictate** | Use the mic inside the composer to transcribe into editable text without sending. |
 | **Attach** | Supply files for the current task. |
+| **RAG** | Find and cite relevant passages from a local folder, online page or web search. |
 | **Learn** | Explicitly teach from selected material. |
 | **Teach** | Put a short fact into current context and weight learning. |
 
@@ -193,6 +194,25 @@ Steering instructions remain in the direction strip where you can inspect them.
 
 Pause may wait until the current operation reaches a safe checkpoint. It does
 not undo completed actions, and Resume continues the same accepted reply.
+
+### Ask with sources (RAG)
+
+Type a question and choose **RAG**. Search with the question or enter separate keywords.
+
+- **Folder → Open RAG folder** opens this desktop app’s shared reference folder.
+  Add UTF-8 text, Markdown, code, CSV or JSON files and search again to pick up edits.
+  Each search reads up to 256 files (1 MiB each, 8 MiB total), skips hidden files and links,
+  and looks up to eight folders deep.
+- **Online page** fetches the public HTTPS address you enter and ranks passages from it.
+- **Web search** sends the displayed query to your search provider and ranks result
+  snippets. Choose **Use page URL → Read page** to retrieve the underlying page.
+  Use separate keywords if your question contains private details.
+  Both online options use the brain’s existing web permissions.
+
+Review the selected passages. You can keep selections across searches. **Add to draft**
+lets you edit the references; **Ask with sources** sends them with your question,
+including their filenames or URLs. They count toward context and become part of the
+conversation, including on a remote host. RAG does not start a separate training job.
 
 ### Teach a short fact
 

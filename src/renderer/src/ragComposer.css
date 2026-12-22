@@ -1,0 +1,19 @@
+.rag-dialog { width: min(640px, 100%); }
+.rag-dialog .onboarding-body { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+.rag-dialog h2 { font-size: 18px; margin: 0; }
+.rag-dialog label, .rag-dialog footer, .rag-approval { display: grid; gap: 7px; }
+.rag-dialog textarea, .rag-dialog input:not([type="checkbox"]) {
+  width: 100%; padding: 10px; background: var(--canvas); color: var(--text); border: 1px solid var(--border);
+  border-radius: 8px; font: inherit; resize: vertical;
+}
+.rag-dialog footer { padding: 12px 22px; border-top: 1px solid var(--border); gap: 10px; }
+.rag-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.rag-actions > span, .rag-actions > small { flex: 1 1 130px; }
+.rag-actions button[aria-pressed=true] { color: var(--teal); border-color: currentColor; }
+.rag-dialog small, .rag-dialog [role=status] { color: var(--text-2); font-size: 12px; line-height: 1.5; }
+.rag-dialog [role=status]:empty { display: none; }
+.rag-hit { padding: 12px; border-radius: 9px; border: 1px solid var(--border); line-height: 1.5; overflow-wrap: anywhere; }
+.rag-dialog .rag-hit label { grid-template-columns: auto minmax(0, 1fr); align-items: start; cursor: pointer; }
+.rag-hit:has(:checked) { border-color: var(--teal); }
+.rag-hit strong { display: block; margin-bottom: 4px; }
+.composer__bottom .composer__source-actions:has([aria-label="RAG"]) { flex-shrink: 1; flex-wrap: wrap; }

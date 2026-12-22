@@ -34,7 +34,7 @@ import eventTriggers from "../../docs/v2/event-triggers.md?raw";
 import appSettings from "../../docs/v2/app-settings.md?raw";
 
 const PACK_ID = "omni-v2-user-documentation-35";
-const PACK_VERSION = 54;
+const PACK_VERSION = 55;
 const LICENSE = "PolyForm-Noncommercial-1.0.0-or-commercial-license";
 const REPOSITORY = "https://github.com/Eabusham2/Omni-AGI";
 

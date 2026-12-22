@@ -174,6 +174,7 @@ export const IPC = {
     freshAttention: "omni:brain:fresh-attention",
     journalPage: "omni:brain:journal-page"
   },
+  rag: { openFolder: "omni:rag:open-folder", searchFolder: "omni:rag:search-folder" },
   chat: {
     directionsList: "omni:chat:directions:list",
     directionsGet: "omni:chat:directions:get",

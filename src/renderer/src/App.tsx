@@ -133,6 +133,7 @@ import { BusyComposerActionContext, ComposerSubmitControl } from "./ComposerSubm
 import { DEFAULT_BUSY_COMPOSER_ACTION } from "../../shared/appSettings";
 import { developmentalAllocationLock } from "./developmentalAllocationLock";
 import { UniversalSourcePicker } from "./UniversalSourcePicker";
+import { RagComposer } from "./RagComposer";
 import { MessageTokenCount } from "./MessageTokenCount";
 import { appendStreamedReply, EMPTY_STREAMED_REPLY, startStreamedReply } from "./messageTokens";
 import { OnboardingTour } from "./OnboardingTour";
@@ -6864,6 +6865,10 @@ function ChatWorkspace({
                 <UniversalSourcePicker key={`attach-${brain.id}`} label="Attach" active={!hidden}
                   disabled={taskAttachmentDraft.busy || !window.omni}
                   onSelect={selection => void taskAttachmentDraft.stage(selection)} />
+                {!hidden && <RagComposer key={brain.id} brainId={brain.id} draft={input} contextTokens={brain.config.contextWindowTokens}
+                  disabled={allocationLocked || taskAttachmentDraft.busy || dictation.active || cleanupConsentBusy || cancellingTurn ||
+                    !runtimeLoaded || Boolean(composerTransition) || waitingInheritedFileReview || turnActive || Boolean(liveVoiceState?.enabled)}
+                  onUse={(message, sendNow) => { setInput(message); if (sendNow) submitOrdinaryTurn(message); }} />}
                 <UniversalSourcePicker key={`learn-${brain.id}`} label="Learn" icon="brain" active={!hidden}
                   disabled={allocationLocked || attaching || !runtimeLoaded || !window.omni}
                   onSelect={selection => void attachExperience(selection)} />

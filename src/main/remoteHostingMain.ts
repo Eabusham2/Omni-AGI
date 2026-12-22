@@ -1,7 +1,8 @@
 import { hostname } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { app, BrowserWindow, dialog, ipcMain, safeStorage, type IpcMainInvokeEvent, type OpenDialogOptions, type SaveDialogOptions, type MessageBoxOptions } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, safeStorage, shell, type IpcMainInvokeEvent, type OpenDialogOptions, type SaveDialogOptions, type MessageBoxOptions } from "electron";
+import { ensureRagFolder, searchRagFolder } from "./ragFolder";
 import packageMetadata from "../../package.json";
 import { checkedModalRequest, modalRunner, startModalHost, stopModalHost } from "./modalHost";
 import { IPC } from "../shared/ipc";
@@ -76,6 +77,19 @@ export async function initializeRemoteHosting(options: {
     ipcMain.handle(channel, (event, ...args) => { trusted(event); return listener(event, ...args); }); channels.push(channel);
   };
   handle(IPC.remoteHosting.context, event => service.context(event.sender.id));
+  // Trusted desktop views only. No RAG directory or file access through host RPC.
+  if (!options.server) {
+    handle(IPC.rag.openFolder, async () => {
+      requireAdmission();
+      const error = await shell.openPath(await ensureRagFolder(options.deviceRoot));
+      if (error) throw new Error("Could not open the RAG folder.");
+    });
+    handle(IPC.rag.searchFolder, (_event, query: string) => {
+      requireAdmission();
+      if (typeof query !== "string" || !query.trim() || query.length > 4000) throw new Error("Enter 1–4,000 search characters.");
+      return searchRagFolder(options.deviceRoot, query);
+    });
+  }
   const runModal = modalRunner(app.isPackaged ? join(process.resourcesPath, "tools", "modal-host.py")
     : join(app.getAppPath(), "scripts", "modal-host.py"), packageMetadata.name, options.appVersion);
   const localOwner = (event: IpcMainInvokeEvent) => {

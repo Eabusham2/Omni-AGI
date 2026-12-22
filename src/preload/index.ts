@@ -122,6 +122,11 @@ const substrateApi: OmniApi["substrate"] = {
 };
 
 const api: OmniApi = {
+  // Folder access stays on this desktop even when the selected brain runs remotely.
+  rag: {
+    openFolder: () => ipcRenderer.invoke(IPC.rag.openFolder),
+    searchFolder: query => ipcRenderer.invoke(IPC.rag.searchFolder, query)
+  },
   sideChat: {
     open: (id, question) => invoke(IPC.sideChat.open, id, question),
     get: id => invoke(IPC.sideChat.get, id), current: id => invoke(IPC.sideChat.current, id),

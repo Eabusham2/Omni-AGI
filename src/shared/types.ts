@@ -3330,6 +3330,7 @@ export interface BrainResourceUpdateScope {
 }
 
 export interface OmniApi {
+  rag?: import("./rag").RagApi;
   desktopUpdates?: import("./desktopUpdates").DesktopUpdatesApi;
   sideChat?: import("./sideChat").SideChatApi;
   appSettings?: import("./appSettings").AppSettingsApi;
