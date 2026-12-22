@@ -3166,9 +3166,10 @@ def _attention_page_read_window(pager, key, value, key_tokens):
 
 def _forward_page_reads(function):
     @functools.wraps(function)
-    def wrapped(query, key, value, offset, query_tokens, key_tokens, dropout, seed, pager, causal=True):
+    def wrapped(query, key, value, offset, query_tokens, key_tokens, dropout, seed, pager, causal=True, *, training_tiles=False):
         with _attention_page_read_window(pager, key, value, key_tokens):
-            return function(query, key, value, offset, query_tokens, key_tokens, dropout, seed, pager, causal)
+            return function(query, key, value, offset, query_tokens, key_tokens, dropout, seed, pager, causal,
+                            training_tiles=training_tiles)
     return wrapped
 
 
@@ -3264,6 +3265,36 @@ def _cold_pair_front(pager, key, value):
     return True
 
 
+_TILE_MATMUL = torch.matmul
+_TILE_OPS = _MASK_TENSOR_FIELDS + tuple((name, getattr(torch.Tensor, name)) for name in
+                  ("__mul__", "__sub__", "mul_", "sub_", "exp", "exp_", "transpose"))
+
+
+def _training_tiles_allowed(tensor, *, backward=False):
+    # Only reuse fresh matmul outputs in the custom first-order autograd
+    # function. Never overwrite Q/K/V, saved tensors or borrowed pager views.
+    return (acceleration_enabled() and type(tensor) is _MASK_TENSOR
+            and not torch.is_grad_enabled() and tensor.layout == torch.strided
+            and tensor.device.type in ("cpu", "mps", "cuda", "xpu")
+            and not torch.is_autocast_enabled(tensor.device.type)
+            and _get_current_dispatch_mode is not None and _get_current_dispatch_mode() is None
+            and _get_current_function_mode is not None and _get_current_function_mode() is None
+            and torch.matmul is _TILE_MATMUL and torch.arange is _MASK_ARANGE
+            and _dropout_mask is _ORIGINAL_DROPOUT_MASK and _dropout_mask.__code__ is _ORIGINAL_DROPOUT_MASK_CODE
+            and torch.Tensor.masked_fill_ is _DEFAULT_MASKED_FILL
+            and all(getattr(_MASK_TENSOR, name) is op for name, op in _TILE_OPS)
+            and _mask_callers_current() and python_callbacks_clear(_MASK_BACKWARD_CODES if backward else _MASK_FORWARD_CODES))
+
+
+def _mask_training_tile(scores, positions, first_query, start, end):
+    if positions is None or end <= first_query + 1:
+        return
+    # On a diagonal tile both axes use exactly the same absolute indices.
+    keys = positions if start == first_query and end - start == positions.numel() else torch.arange(
+        start, end, device=scores.device)
+    scores.masked_fill_(keys[None, :] > positions[:, None], -torch.inf)
+
+
 @_forward_page_reads
 def _attention_forward(
     query: torch.Tensor,
@@ -3276,8 +3307,12 @@ def _attention_forward(
     seed: int,
     pager: Optional[WorkingAttentionPager],
     causal: bool = True,
+    *,
+    training_tiles: bool = False,
 ) -> Tuple[torch.Tensor, torch.Tensor]:
     batch, heads, sequence, dimensions = query.shape
+    # Metal's in-place pointwise dispatch is slower for small tiles.
+    reuse_scratch = training_tiles and query.device.type != "mps"
     compute_dtype = torch.float64 if query.dtype == torch.float64 else torch.float32
     scale = 1.0 / math.sqrt(float(dimensions))
     output = torch.empty(query.shape, dtype=compute_dtype, device=query.device)
@@ -3345,13 +3380,15 @@ def _attention_forward(
                     else (*read_shape, key_tokens) in _PAIRED_KV_PREFILL_SMALL_TILES))
             if supported and _cold_pair_front(pager, key, value):
                 paired_reader = maybe_read_pair
+    seed_first_tile = training_tiles and grouped_statistics is None and query_statistics is None and lookahead_tile is None
     for q_start in range(0, sequence, query_tokens):
         q_end = min(sequence, q_start + query_tokens)
         q = query[..., q_start:q_end, :].to(compute_dtype)
-        maximum = torch.full((*q.shape[:-1], 1), -torch.inf, dtype=compute_dtype, device=query.device)
-        mass = torch.zeros_like(maximum)
-        numerator = torch.zeros_like(q)
-        q_positions = torch.arange(offset + q_start, offset + q_end, device=query.device)
+        if not seed_first_tile:
+            maximum = torch.full((*q.shape[:-1], 1), -torch.inf, dtype=compute_dtype, device=query.device)
+            mass = torch.zeros_like(maximum)
+            numerator = torch.zeros_like(q)
+        q_positions = torch.arange(offset + q_start, offset + q_end, device=query.device) if causal or not training_tiles else None
         key_limit = min(key.shape[-2], offset + q_end) if causal else key.shape[-2]
         for k_start in range(0, key_limit, key_tokens):
             k_end = min(key_limit, k_start + key_tokens)
@@ -3368,7 +3405,8 @@ def _attention_forward(
                 k, v = pair
                 del pair
             if head_score is None or pager._spill_bytes:
-                scores = torch.matmul(q, k.transpose(-2, -1)) * scale
+                scores = torch.matmul(q, k.transpose(-2, -1))
+                scores = scores.mul_(scale) if reuse_scratch else scores * scale
             else:
                 keys_for_score = k.transpose(-2, -1)
                 staged_score = head_score(q, keys_for_score, pager.resource_policy)
@@ -3378,7 +3416,9 @@ def _attention_forward(
             # Omit only that identity operation, never scores/softmax/KV reads
             # or their reduction/chunk boundaries. Custom tensor results keep
             # their original dispatch surface.
-            if (not causal or k_end > offset + q_start + 1 or type(scores) is not torch.Tensor
+            if training_tiles:
+                _mask_training_tile(scores, q_positions, offset + q_start, k_start, k_end)
+            elif (not causal or k_end > offset + q_start + 1 or type(scores) is not torch.Tensor
                     or not _ordinary_attention_mask_elision(scores)):
                 k_positions = torch.arange(k_start, k_end, device=query.device)
                 if causal:
@@ -3390,13 +3430,25 @@ def _attention_forward(
                     maximum, mass, numerator = decomposed
                     del k, v, scores, decomposed
                     continue  # Both reductions joined before the original next key admission.
+            if seed_first_tile and k_start == 0:
+                # Starting the online reduction from its first real block
+                # avoids allocating and rescaling three empty accumulators.
+                # Keep the initial +0 for signed-zero parity after matmul.
+                maximum = scores.amax(dim=-1, keepdim=True)
+                weights = scores.sub_(maximum).exp_() if reuse_scratch else (scores - maximum).exp()
+                mass = weights.sum(dim=-1, keepdim=True)
+                if dropout:
+                    weights = weights * _dropout_mask(tuple(weights.shape), query.device, seed, q_start, k_start, dropout, compute_dtype)
+                numerator = torch.matmul(weights, v) + 0.0
+                del k, v, scores, weights
+                continue
             statistics = None if grouped_statistics is None else grouped_statistics(activity, maximum, mass, scores)
             if statistics is None and query_statistics is not None and pager._spill_bytes == 0:
                 statistics = query_statistics(maximum, mass, scores, pager.resource_policy)
             if statistics is None:
                 new_maximum = torch.maximum(maximum, scores.amax(dim=-1, keepdim=True))
                 correction = (maximum - new_maximum).exp()
-                weights = (scores - new_maximum).exp()
+                weights = scores.sub_(new_maximum).exp_() if reuse_scratch else (scores - new_maximum).exp()
                 mass = correction * mass + weights.sum(dim=-1, keepdim=True)
             else:
                 new_maximum, correction, weights, mass = statistics
@@ -3405,7 +3457,7 @@ def _attention_forward(
             updated = None if grouped_value is None or k_end - k_start != 256 or pager._spill_bytes else grouped_value(
                 activity, correction, numerator, weights, v, drop)
             if updated is None:
-                numerator = correction * numerator + torch.matmul(weights * drop, v)
+                numerator = correction * numerator + torch.matmul(weights if training_tiles and not dropout else weights * drop, v)
             else:
                 numerator = updated
                 del updated
@@ -3415,6 +3467,8 @@ def _attention_forward(
             del k, v, scores, correction, weights, drop
         output[..., q_start:q_end, :] = numerator / mass
         log_norm[..., q_start:q_end, :] = maximum + mass.log()
+        if seed_first_tile:
+            del maximum, mass, numerator
     return output, log_norm
 
 
@@ -3423,7 +3477,12 @@ class _ExactTiledCausalAttention(torch.autograd.Function):
 
     @staticmethod
     def forward(ctx, query, key, value, offset, query_tokens, key_tokens, dropout, seed, pager, causal):
-        output, log_norm = _attention_forward(query, key, value, offset, query_tokens, key_tokens, dropout, seed, pager, causal)
+        ctx.training_tiles = (acceleration_enabled() and type(query) is _MASK_TENSOR
+                              and type(key) is _MASK_TENSOR and type(value) is _MASK_TENSOR
+                              and query.size(-2) >= (128 if query.device.type == "mps" else 64)
+                              and _training_tiles_allowed(query))
+        output, log_norm = _attention_forward(query, key, value, offset, query_tokens, key_tokens, dropout, seed, pager, causal,
+                                             training_tiles=ctx.training_tiles)
         ctx.settings = (offset, query_tokens, key_tokens, dropout, seed, pager, causal)
         ctx.device, ctx.dtype = query.device, query.dtype
         ctx.shapes = (tuple(query.shape), tuple(key.shape), tuple(value.shape))
@@ -3448,6 +3507,8 @@ class _ExactTiledCausalAttention(torch.autograd.Function):
     @_backward_page_reads
     def backward(ctx, grad_output):
         offset, q_tokens, k_tokens, dropout, seed, pager, causal = ctx.settings
+        fast = ctx.training_tiles and _training_tiles_allowed(grad_output, backward=True)
+        reuse_scratch = fast and ctx.device.type != "mps"
         query, key, value, output, log_norm = ctx.saved_tensors if ctx.sources is None else ctx.sources
         compute_dtype = torch.float64 if ctx.dtype == torch.float64 else torch.float32
         scale = 1.0 / math.sqrt(float(ctx.shapes[0][-1]))
@@ -3465,7 +3526,7 @@ class _ExactTiledCausalAttention(torch.autograd.Function):
             o = _read(output, q_start, q_end, ctx.device).to(compute_dtype)
             norm = _read(log_norm, q_start, q_end, ctx.device)
             delta = (do * o).sum(dim=-1, keepdim=True)
-            q_positions = torch.arange(offset + q_start, offset + q_end, device=ctx.device)
+            q_positions = torch.arange(offset + q_start, offset + q_end, device=ctx.device) if causal or not fast else None
             key_limit = min(ctx.shapes[1][-2], offset + q_end) if causal else ctx.shapes[1][-2]
             for k_start in range(0, key_limit, k_tokens):
                 k_end = min(key_limit, k_start + k_tokens)
@@ -3473,19 +3534,25 @@ class _ExactTiledCausalAttention(torch.autograd.Function):
                     pager.admit_compute(attention_tile_bytes(batch, heads, dimensions, q_end - q_start, k_end - k_start, grad_output.element_size(), training=True), "attention backward tile", device=ctx.device)
                 k = _read(key, k_start, k_end, ctx.device).to(compute_dtype)
                 v = _read(value, k_start, k_end, ctx.device).to(compute_dtype)
-                scores = torch.matmul(q, k.transpose(-2, -1)) * scale
-                if (not causal or k_end > offset + q_start + 1 or type(scores) is not torch.Tensor
+                scores = torch.matmul(q, k.transpose(-2, -1))
+                scores = scores.mul_(scale) if reuse_scratch else scores * scale
+                if fast:
+                    _mask_training_tile(scores, q_positions, offset + q_start, k_start, k_end)
+                elif (not causal or k_end > offset + q_start + 1 or type(scores) is not torch.Tensor
                         or not _ordinary_attention_mask_elision(scores, backward=True)):
                     k_positions = torch.arange(k_start, k_end, device=ctx.device)
                     if causal:
                         scores.masked_fill_(k_positions[None, :] > q_positions[:, None], -torch.inf)
-                probabilities = (scores - norm).exp()
+                probabilities = scores.sub_(norm).exp_() if reuse_scratch else (scores - norm).exp()
                 drop = _dropout_mask(tuple(probabilities.shape), ctx.device, seed, q_start, k_start, dropout, compute_dtype)
-                dp = torch.matmul(do, v.transpose(-2, -1)) * drop
-                ds = probabilities * (dp - delta)
+                dp = torch.matmul(do, v.transpose(-2, -1))
+                if not fast or dropout:
+                    dp = dp * drop
+                ds = probabilities * (dp.sub_(delta) if reuse_scratch else dp - delta)
                 d_query[..., q_start:q_end, :].add_(torch.matmul(ds, k) * scale)
                 d_key[..., k_start:k_end, :].add_(torch.matmul(ds.transpose(-2, -1), q) * scale)
-                d_value[..., k_start:k_end, :].add_(torch.matmul((probabilities * drop).transpose(-2, -1), do))
+                d_value[..., k_start:k_end, :].add_(torch.matmul(
+                    (probabilities if fast and not dropout else probabilities * drop).transpose(-2, -1), do))
                 del k, v, scores, probabilities, drop, dp, ds
         return d_query.to(ctx.dtype), d_key.to(ctx.dtype), d_value.to(ctx.dtype), None, None, None, None, None, None, None
 

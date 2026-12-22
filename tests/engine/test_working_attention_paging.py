@@ -24,6 +24,7 @@ from omni_core.model import (
     RotaryEmbedding,
 )
 from omni_core.offload import NeuralStateResourcePause
+from omni_core.acceleration import acceleration_scope
 from omni_core.brain import AdaptiveBrain
 from omni_core.tokenizer import ByteTokenizer
 from omni_core.working_attention_paging import (
@@ -202,6 +203,28 @@ class WorkingAttentionPagingFixtures(unittest.TestCase):
         self.assertTrue(torch.allclose(actual, expected, atol=1e-12, rtol=1e-12))
         for left, right in zip(actual_gradients, expected_gradients):
             self.assertTrue(torch.allclose(left, right, atol=1e-12, rtol=1e-12))
+
+    def test_training_tiles_match_original_output_and_gradient_bits(self):
+        devices = ["cpu"]
+        if torch.cuda.is_available(): devices.append("cuda")
+        if torch.backends.mps.is_available(): devices.append("mps")
+        if hasattr(torch, "xpu") and torch.xpu.is_available(): devices.append("xpu")
+        for device in devices:
+            for causal, offset, p in ((True, 0, 0.), (True, 9, .2), (False, 0, 0.)):
+                with self.subTest(device=device, causal=causal, dropout=p):
+                    inputs = tuple(torch.randn(1, n, 2, 16, device=device).transpose(1, 2).requires_grad_()
+                                   for n in (133, 133 + offset, 133 + offset))
+                    grad = torch.randn_like(inputs[0])
+                    def run(enabled):
+                        torch.manual_seed(43)
+                        with acceleration_scope(enabled):
+                            y = exact_causal_attention(*inputs, position_offset=offset, query_chunk_tokens=64,
+                                key_chunk_tokens=48, training=True, dropout=p, causal=causal)
+                            return (y, *torch.autograd.grad(y, inputs, grad), torch.rand(4, device=device))
+                    expected, actual = run(False), run(True)
+                    for a, b in zip(expected, actual):
+                        self.assertTrue(torch.equal(a.detach().cpu().contiguous().view(torch.uint8),
+                                                    b.detach().cpu().contiguous().view(torch.uint8)))
 
     def test_paged_key_tiles_match_dense_with_absolute_causal_offset(self):
         with tempfile.TemporaryDirectory() as directory:

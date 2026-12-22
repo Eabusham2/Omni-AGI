@@ -13332,14 +13332,18 @@ class AdaptiveBrain:
         from .training_randomness import training_execution_device, learning_randn_like, learning_transfer
         execution_device = training_execution_device(self.device)
         width = max(int(ids.shape[0]) for ids in encoded)
-        ids = torch.full(
-            (len(encoded), width),
-            self.tokenizer.pad_id,
-            dtype=torch.long,
-            device=execution_device,
-        )
-        for index, values in enumerate(encoded):
-            ids[index, : values.shape[0]] = learning_transfer(values, execution_device)
+        accelerated = acceleration_enabled()
+        if accelerated and all(type(row) is torch.Tensor and row.shape == (width,)
+                               and row.dtype == torch.long and row.device == execution_device
+                               and row.layout == torch.strided for row in encoded):
+            # A full-width batch overwrites every pad. Keep the original
+            # transfer hooks and row order, but copy into one fresh stack.
+            ids = torch.stack([learning_transfer(row, execution_device) for row in encoded])
+        else:
+            ids = torch.full((len(encoded), width), self.tokenizer.pad_id,
+                             dtype=torch.long, device=execution_device)
+            for index, values in enumerate(encoded):
+                ids[index, : values.shape[0]] = learning_transfer(values, execution_device)
         idea = torch.cat(
             [self._idea_model_vector(vector) for vector in vsa_vectors],
             dim=0,
@@ -13393,8 +13397,17 @@ class AdaptiveBrain:
             ("language_loss", language),
             ("stability_loss", stability_loss),
         )
+        # Read all scalar diagnostics together. No cross-dtype promotion,
+        # no reordering of the differentiable sum or its backward graph.
+        measured = None
+        if (accelerated and execution_device.type in ("cuda", "mps", "xpu")
+                and all(type(x) is torch.Tensor and x.ndim == 0 and x.device == language.device
+                        and x.dtype == language.dtype and x.is_floating_point() for _, x in loss_components)):
+            values = torch.stack([x.detach() for _, x in loss_components]).tolist()
+            measured = {name: value for (name, _), value in zip(loss_components, values)}
         for component_name, component in loss_components:
-            if not bool(torch.isfinite(component).all()):
+            finite = math.isfinite(measured[component_name]) if measured is not None else bool(torch.isfinite(component).all())
+            if not finite:
                 raise RuntimeError(
                     "non-finite batch training loss component: %s"
                     % component_name
@@ -13422,6 +13435,12 @@ class AdaptiveBrain:
                         or not bool(torch.isfinite(value).all())):
                     raise RuntimeError("Basic batch auxiliary source is non-finite/foreign: " + label)
                 loss = loss + value.reshape(-1)[0] * 0.0
+        if measured is not None:
+            scalar = float(loss.detach().item())
+            if not math.isfinite(scalar):
+                raise RuntimeError("non-finite batch training loss aggregate")
+            return loss, {"loss": scalar, **{key: measured[key] for key in
+                                           ("language_loss", "idea_loss", "workspace_loss", "stability_loss")}}
         if not bool(torch.isfinite(loss).all()):
             raise RuntimeError("non-finite batch training loss aggregate")
         return loss, {
