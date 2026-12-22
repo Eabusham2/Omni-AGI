@@ -7880,6 +7880,10 @@ class AdaptiveBrain:
             "rejectedFiles", "discoveredRecords", "processedRecords",
             "rejectedRecords", "processedBytes", "shards", "errorCount",
         }
+        if isinstance(covered, Mapping) and "trainedTokens" in covered:
+            coverage_counts.update(("trainedTokens", "tokenTimeMs"))
+            if "tokenGoal" in covered:
+                coverage_counts.add("tokenGoal")
         if (
             not isinstance(covered, Mapping)
             or set(covered) != coverage_counts | {
@@ -23632,6 +23636,7 @@ class AdaptiveBrain:
         extracted = ""
         coverage = DatasetCoverage()
         record_count_hint: Optional[int] = None
+        token_goal = None
         if path:
             source_path = Path(path).resolve()
             if not source_path.exists() or not source_path.is_file():
@@ -23690,7 +23695,7 @@ class AdaptiveBrain:
                 )
                 if supervised_fine_tuning:
                     from .sft import preflight_sft
-                    content_hash, record_count_hint = preflight_sft(source_path, parser_resource_policy, check_sft_input)
+                    content_hash, record_count_hint, token_goal = preflight_sft(source_path, parser_resource_policy, check_sft_input)
                 elif re.fullmatch(r"[a-f0-9]{64}", expected_hash.lower()):
                     # Electron just hashed the immutable manifest entry and
                     # passes that identity into this transaction. Avoid a
@@ -24291,8 +24296,26 @@ class AdaptiveBrain:
                 capability_rehearsal_state, capability_receipt
             )
 
+        # Count actual shifted language targets, not raw file bytes, padding,
+        # overlap context or calibration forwards. A paused worker's wall time
+        # is not part of the next segment's active training duration.
+        previous_coverage = checkpoint["coverageAtCommit"] if checkpoint else {}
+        trained_tokens = int(previous_coverage.get("trainedTokens", 0))
+        previous_token_ms = int(previous_coverage.get("tokenTimeMs", 0))
+        token_started = time.monotonic()
+
+        def training_coverage():
+            result = coverage.as_dict()
+            if trained_tokens or token_goal:
+                result.update(trainedTokens=trained_tokens, tokenTimeMs=previous_token_ms +
+                              max(0, round((time.monotonic() - token_started) * 1000)))
+                if token_goal is not None:
+                    result["tokenGoal"] = token_goal
+            return result
+
         def flush_streaming_local() -> None:
             nonlocal loss_total
+            nonlocal trained_tokens
             nonlocal streaming_gradient_records
             nonlocal streaming_gradient_optimizer_steps
             nonlocal learning_schedule_started
@@ -24347,6 +24370,13 @@ class AdaptiveBrain:
             streaming_gradient_optimizer_steps += int(
                 report["optimizer_steps"]
             )
+            # ByteTokenizer covers each UTF-8 byte exactly once. Spool chunks
+            # share a context byte and only the last chunk includes EOS.
+            for value, _ in streaming_local_pending:
+                if isinstance(value, SpoolLearningWindow):
+                    trained_tokens += len(value.text.encode("utf-8")) + int(value.final)
+                else:
+                    trained_tokens += len(value.encode("utf-8")) + 1
             streaming_local_pending.clear()
 
         def queue_streaming_local(text_value: str, *, preserve_whitespace=False, token_window=None) -> None:
@@ -24483,7 +24513,7 @@ class AdaptiveBrain:
                     "dataset learning paused at the mandatory disk reserve",
                     dict(progress_resource_readings),
                 )
-            progress_coverage = coverage.as_dict()
+            progress_coverage = training_coverage()
             if active_record_window is not None:
                 # A decoded giant row is not a completely learned logical row.
                 # Window offsets carry its progress without counting it done.
@@ -24588,7 +24618,7 @@ class AdaptiveBrain:
                     record_count=committed_records, partial_window=partial_record,
                     transaction_id=transaction_id, source_identity=checkpoint_key)
                 if applied_outcome is not None: verify_source_snapshot(full_hash=True)
-            coverage_snapshot = coverage.as_dict()
+            coverage_snapshot = training_coverage()
             commit_sequence += 1
             middle_due = capability_rehearsal_enabled and rehearsal_due(
                 capability_rehearsal_cadence, committed_records=committed_records,
@@ -24825,6 +24855,7 @@ class AdaptiveBrain:
                     if trained["optimizer_steps"] != 1 or trained["target_tokens"] != len(pair["brain"].encode("utf-8")) + 1:
                         raise RuntimeError("SFT did not cover exactly one answer and its final EOS")
                     loss_total += float(trained["loss"])
+                    trained_tokens += trained["target_tokens"]
                     learned_chunks += 1
                     streaming_gradient_records += 1
                     streaming_gradient_optimizer_steps += trained["optimizer_steps"]
@@ -24958,6 +24989,8 @@ class AdaptiveBrain:
                                 ))
                         else:
                             loss_total += float(learned["training"]["loss"])
+                            if self.config.online_learning:
+                                trained_tokens += (len(chunk.encode("utf-8")) + 1) * (2 if policy == "pretrain" else 1)
                         learned_chunks += 1
                         completed_windows += 1
                         completed_text_bytes = window_end
@@ -25004,6 +25037,7 @@ class AdaptiveBrain:
                                             target_cursor["passIndex"] + 1, passes, target_end, response.bytes + 1),
                                         dataset_progress_data())
                                 trained_target = self._optimize_leased_dialogue_window(ids_list, cue)
+                                trained_tokens += int(trained_target["target_tokens"])
                                 loss_total += float(trained_target["loss"])
                                 target_cursor["committedTargetTokens"] = target_end
                                 target_cursor["completedWindows"] += 1
@@ -25147,6 +25181,10 @@ class AdaptiveBrain:
                 )
                 dialogue_pairs = self._typed_dialogue_pairs(record_provenance)
                 record_chunks = self._experience_chunks(record_text)
+                if (record_cursor == 1 and resolved_kind == "text" and current_record_source_bytes == source_bytes
+                        and not dialogue_pairs and (compact_streaming or self.config.online_learning)):
+                    passes = 1 if compact_streaming or policy != "pretrain" else 2
+                    token_goal = sum(len(chunk.encode("utf-8")) + 1 for chunk in record_chunks) * passes
                 chunk_importances = self._reading_chunk_importances(record_chunks)
                 section_assemblies: List[str] = []
                 for section_index, (chunk, chunk_importance) in enumerate(
@@ -25190,6 +25228,8 @@ class AdaptiveBrain:
                         queue_streaming_local(chunk)
                     else:
                         loss_total += float(learned["training"]["loss"])
+                        if self.config.online_learning:
+                            trained_tokens += (len(chunk.encode("utf-8")) + 1) * (2 if policy == "pretrain" else 1)
                     learned_chunks += 1
                 integrated_record = (
                     self._integrate_reading_record(
@@ -25207,7 +25247,7 @@ class AdaptiveBrain:
                     reading_report_count += 1
                 if dialogue_pairs:
                     for human, response in dialogue_pairs:
-                        self._apply_supervised_dialogue(
+                        dialogue_result = self._apply_supervised_dialogue(
                             human,
                             response,
                             steps=2 if policy == "pretrain" else 1,
@@ -25240,6 +25280,9 @@ class AdaptiveBrain:
                         if compact_streaming:
                             dialogue_text = "%s\n\n%s" % (human, response)
                             queue_streaming_local(dialogue_text)
+                        else:
+                            local = dialogue_result["local"]
+                            trained_tokens += int(local.get("target_tokens", 0)) * int(local.get("optimizer_steps", 1))
                 if progress is not None:
                     progress(
                         record_progress_value(record_ordinal, 1.0),
@@ -25322,6 +25365,8 @@ class AdaptiveBrain:
                         queue_streaming_local(chunk)
                     else:
                         loss_total += float(learned["training"]["loss"])
+                        if self.config.online_learning:
+                            trained_tokens += (len(chunk.encode("utf-8")) + 1) * (2 if policy == "pretrain" else 1)
                     learned_chunks += 1
                 integrated_record = (
                     self._integrate_reading_record(
@@ -25365,6 +25410,8 @@ class AdaptiveBrain:
             media_accumulator,
             complete_when_empty=policy == "archive",
         )
+        token_goal = trained_tokens or None
+        final_coverage = training_coverage()
         if progress is not None:
             progress(1.0, "Encoded %s" % source_name)
         dataset_warnings = [
@@ -25465,7 +25512,7 @@ class AdaptiveBrain:
             "media_coverage": dict(media_result["coverage"]),
             "media_records": list(media_result["records"]),
             "warnings": list(media_result["warnings"]),
-            "coverage": coverage.as_dict(),
+            "coverage": final_coverage,
             "streaming_gradient_records": streaming_gradient_records,
             "streaming_gradient_optimizer_steps": (
                 streaming_gradient_optimizer_steps
@@ -25600,7 +25647,7 @@ class AdaptiveBrain:
                 "resolvedKind": resolved_kind,
                 "policy": policy,
                 "epoch": max(0, int(epoch)),
-                "coverage": coverage.as_dict(),
+                "coverage": final_coverage,
                 "committedRecords": record_cursor,
                 "visitedRecords": int(coverage.discovered_records),
                 "rejectedRecords": int(coverage.rejected_records),
@@ -25687,7 +25734,7 @@ class AdaptiveBrain:
             "modalityLoss": float(media_result["loss"]),
             "mediaCoverage": dict(media_result["coverage"]),
             "warnings": list(media_result["warnings"]),
-            "coverage": coverage.as_dict(),
+            "coverage": final_coverage,
             "streamingGradientTraining": {
                 "records": source_record["streaming_gradient_records"],
                 "optimizerSteps": source_record[

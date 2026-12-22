@@ -8,6 +8,45 @@ const RATE_SMOOTHING_WEIGHT = 0.3;
 
 export type TrainingTelemetryStage = "learning" | "foundation" | "checkpoint";
 
+/** Only measured language targets. A missing observation is not a zero-token run. */
+export interface TrainingTokenTotals {
+  trainedTokens: number;
+  tokenTimeMs: number;
+  tokenGoal?: number;
+}
+
+export function trainingTokenTotals(snapshots: readonly unknown[]): Partial<TrainingTokenTotals> {
+  let trainedTokens = 0, tokenTimeMs = 0, goal = 0, known = true;
+  for (const snapshot of snapshots) {
+    const data = record(snapshot);
+    const tokens = count(data?.trainedTokens), ms = count(data?.tokenTimeMs);
+    if (tokens === undefined || ms === undefined) { known = false; continue; }
+    trainedTokens += tokens;
+    tokenTimeMs += ms;
+    const target = count(data?.tokenGoal);
+    if (!target || target < tokens) known = false;
+    else goal += target;
+  }
+  if (!Number.isSafeInteger(trainedTokens) || !Number.isSafeInteger(tokenTimeMs)) return {};
+  if (known && goal && Number.isSafeInteger(goal)) return { trainedTokens, tokenTimeMs, tokenGoal: goal };
+  return trainedTokens ? { trainedTokens, tokenTimeMs } : {};
+}
+
+/** Four significant digits; promote the suffix if rounding crosses 1,000. */
+export function compactTrainingNumber(value: number): string {
+  const units = ["", "k", "m", "b", "t", "q"];
+  let amount = Number(value.toPrecision(4)), unit = 0;
+  while (amount >= 1000 && unit < units.length - 1) { amount /= 1000; unit++; }
+  return Number(amount.toPrecision(4)).toString() + units[unit];
+}
+
+export function trainingTokenLabel(snapshots: readonly unknown[]): string | undefined {
+  const { trainedTokens, tokenTimeMs, tokenGoal } = trainingTokenTotals(snapshots);
+  if (trainedTokens === undefined) return undefined;
+  const rate = tokenTimeMs && trainedTokens ? compactTrainingNumber(trainedTokens * 1000 / tokenTimeMs) + " TPS" : "Measuring TPS…";
+  return `${compactTrainingNumber(trainedTokens)} / ${tokenGoal ? compactTrainingNumber(tokenGoal) : "…"} tokens · ${rate}`;
+}
+
 export interface FoundationTelemetrySample {
   batchIndex: number;
   batchCount: number;
@@ -35,7 +74,7 @@ export interface TrainingResourceReadings {
   diskPressure?: boolean;
 }
 
-export interface TrainingTelemetrySample {
+export interface TrainingTelemetrySample extends Partial<TrainingTokenTotals> {
   atMs: number;
   /** Hash-bound manifest entry/worker transaction; never a path or source id. */
   scopeId?: string;
@@ -51,7 +90,7 @@ export interface TrainingTelemetrySample {
   resourceReadings?: TrainingResourceReadings;
 }
 
-export interface TrainingTelemetry {
+export interface TrainingTelemetry extends Partial<TrainingTokenTotals> {
   schemaVersion: typeof TRAINING_TELEMETRY_SCHEMA_VERSION;
   stage: TrainingTelemetryStage;
   startedAt: string;
@@ -596,6 +635,7 @@ export function updateTrainingTelemetry(
     elapsedMs: Math.max(0, atMs - Date.parse(startedAt)),
     recordsCompleted,
     bytesCompleted,
+    ...trainingTokenTotals([sample.trainedTokens === undefined ? previous : sample]),
     ...(recordsTotalCandidate !== undefined || previous?.recordsTotal !== undefined
       ? { recordsTotal }
       : {}),
@@ -945,6 +985,7 @@ export function normalizePersistedTrainingTelemetry(
     elapsedMs,
     recordsCompleted,
     bytesCompleted,
+    ...trainingTokenTotals([input]),
     ...(input.recordsTotal !== undefined
       ? { recordsTotal: count(input.recordsTotal)! }
       : {}),
@@ -1108,13 +1149,13 @@ export function presentTrainingTelemetry(
     telemetry.nextCheckpoint.currentRecord > 0 &&
     telemetry.nextCheckpoint.targetRecord <= telemetry.nextCheckpoint.currentRecord;
   const throughput: string[] = [];
+  const tokens = trainingTokenLabel([telemetry]);
+  if (tokens) throughput.push(tokens);
   if (telemetry.stage === "foundation" && telemetry.foundation) {
-    if (telemetry.foundation.tokensPerSecond !== undefined) {
-      throughput.push(
-        `Smoothed avg ${formatRate(
-          telemetry.foundation.tokensPerSecond
-        )} learning tokens/s`
-      );
+    if (!tokens) {
+      const { completedTokens, targetTokens, tokensPerSecond } = telemetry.foundation;
+      throughput.push(`${compactTrainingNumber(completedTokens)} / ${compactTrainingNumber(targetTokens)} batch tokens` +
+        (tokensPerSecond !== undefined ? ` · ${compactTrainingNumber(tokensPerSecond)} TPS` : ""));
     }
     if (
       telemetry.foundation.targetWindowIndex !== undefined &&

@@ -105,6 +105,8 @@ function validateSelection(value: unknown): StoredBuildResourceSelection {
     ...(starter ? { starterMaterial: { id: String(starter.id), tier: starter.tier as import("../shared/starterMaterials").StarterMaterialTier } } : {}),
     itemCount: Number(selection.itemCount),
     ...(selection.bytes !== undefined ? { bytes: Number(selection.bytes) } : {}),
+    ...(typeof selection.sftTokens === "number" && Number.isSafeInteger(selection.sftTokens) && selection.sftTokens > 0
+      ? { sftTokens: selection.sftTokens } : {}),
     ...(selection.fileCount !== undefined
       ? { fileCount: Number(selection.fileCount) }
       : {}),
@@ -288,6 +290,7 @@ export class BuildResourceSelectionStore {
       // Only source metadata is shared. Lifecycle fields are deliberately new.
       consumer = { id: consumerId, sourceId: source.id, kind: source.kind, label: source.label, itemCount: source.itemCount,
         ...(source.bytes !== undefined ? { bytes: source.bytes } : {}), ...(source.fileCount !== undefined ? { fileCount: source.fileCount } : {}),
+        ...(source.sftTokens ? { sftTokens: source.sftTokens } : {}),
         ...(source.starterMaterial ? { starterMaterial: { ...source.starterMaterial } } : {}), paths: [...source.paths],
         createdAt: now, updatedAt: now, state: "preparing", brainId, ...(learningTaskId ? { learningTaskId } : {}) };
     }

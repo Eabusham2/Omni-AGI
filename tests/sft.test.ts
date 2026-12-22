@@ -72,7 +72,8 @@ describe("detachable supervised learning sets", () => {
     const id = set!.id;
     expect(id).toMatch(/^sft-[0-9a-f-]{36}$/);
     const { bytes, rows } = await f.staged(id);
-    expect(set).toEqual({ id, label: "pairs.json", bytes, kind: "files", itemCount: 1, fileCount: 1 });
+    expect(set).toEqual({ id, label: "pairs.json", bytes, sftTokens: 38, kind: "files", itemCount: 1, fileCount: 1 });
+    expect((await f.selections.get(id))?.sftTokens).toBe(38);
     expect(rows).toEqual([
       pair(id, "Read a ], comma and \"quote\"", "  indented\ntext"),
       pair(id, "Translate\n\nle chat", "the cat"), pair(id, "Say hello", "Hi!"),

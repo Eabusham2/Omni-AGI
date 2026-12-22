@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { SFT_CATALOG } from "../../shared/sft";
+import { compactTrainingNumber } from "../../shared/trainingTelemetry";
 import type { BuildResourceSelection, OmniApi } from "../../shared/types";
 import { beginSftDraft, editSftDraft, finishSftDraft, hasSftSample } from "./sftDraft";
 import { starterMaterialSize } from "./InitialLearningMaterials";
@@ -19,7 +20,9 @@ type PickerProps = {
 
 function summary(rows: BuildResourceSelection[]) {
   const size = rows.reduce((total, row) => total + (row.bytes ?? 0), 0);
-  return `${rows.length} set${rows.length === 1 ? "" : "s"}${size > 0 ? ` · ${starterMaterialSize(size)}` : ""}`;
+  const tokens = rows.reduce((total, row) => total + (row.sftTokens ?? 0), 0);
+  return `${rows.length} set${rows.length === 1 ? "" : "s"}${size > 0 ? ` · ${starterMaterialSize(size)}` : ""}` +
+    (tokens ? ` · ${compactTrainingNumber(tokens)} tokens` : "");
 }
 
 export function SftPicker(props: PickerProps) {

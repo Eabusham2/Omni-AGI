@@ -6384,6 +6384,7 @@ class Worker(WorkerLifecycle, WorkerMcpSampling, WorkerAppObservation, WorkerSpa
             try:
                 return encode(self, brain, path, source_name=name or Path(path).name,
                     content_sha256=params.get("contentHash", params.get("expectedSha256")), transaction_key=transaction_key,
+                    **({"job_id": job} if job and kind in {"text", "csv", "json", "arrow", "parquet", "pdf", "sqlite"} else {}),
                     **({"supervised_fine_tuning": True} if sft else {}),
                     cancelled=lambda: request_cancelled() or bool(job and job in self.cancelled_jobs),
                     **({"prepared_plugin": prepared_plugin} if prepared_plugin is not None else {}),

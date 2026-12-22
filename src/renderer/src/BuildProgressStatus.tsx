@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { BrainStorageOperationEvent, BuildProgressEvent } from "../../shared/types";
+import { trainingTokenLabel } from "../../shared/trainingTelemetry";
 import { buildProgressTimingPresentation, storageOperationTimingPresentation } from "./buildProgressPresentation";
 
 function useMonotonicEventAge(event: object, active: boolean): number {
@@ -18,11 +19,13 @@ function useMonotonicEventAge(event: object, active: boolean): number {
 export function BuildProgressStatus({ progress }: { progress: BuildProgressEvent }) {
   const sinceUpdateMs = useMonotonicEventAge(progress, progress.phase !== "complete");
   const value = buildProgressTimingPresentation({ ...progress, sinceUpdateMs });
+  const tokens = trainingTokenLabel([progress.job?.telemetry]);
   return <>
     <span>{value.percent}%</span>
     <i className="build-readiness-overlay__meter" role="progressbar" aria-label="Core build progress" aria-valuemin={0} aria-valuemax={100} aria-valuenow={value.percent}>
       <b style={{ width: `${value.percent}%` }} />
     </i>
+    {tokens && <span>{tokens}</span>}
     <dl className="build-progress-timing" aria-live="off">
       <div><dt>Elapsed</dt><dd>{value.elapsedText}</dd></div>
       <div><dt>Remaining</dt><dd>{value.remainingText}</dd></div>

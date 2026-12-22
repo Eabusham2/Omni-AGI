@@ -261,6 +261,7 @@ export class LearningCoordinator {
         if (!selection) throw new Error("The selected learning material is no longer available.");
         const sft = isSftSelectionId(selection.sourceId ?? selection.id);
         sources.push({ id: sourceId, kind: "selection", label: sft ? "SFT · " + selection.label : selection.label, state: "pending",
+          ...(sft && selection.sftTokens ? { tokenGoal: selection.sftTokens * epochs } : {}),
           spec: { kind: "selection", selectionId: input.selectionId, ...(sft ? { supervisedFineTuning: true } : {}) } });
       } else sources.push({ id: sourceId, kind: "web", label: input.url, state: "pending", crawlId: sourceId.slice(0, 32), spec: { ...input } });
     }

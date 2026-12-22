@@ -145,9 +145,9 @@ async function* fileRows(path: string, resources: UserProfileResourceAdmission):
 
 type SftSource = { label: string; rows: AsyncIterable<unknown> | Iterable<unknown> };
 
-async function writeSft(output: FileHandle, id: string, source: SftSource, resources: UserProfileResourceAdmission): Promise<number> {
+async function writeSft(output: FileHandle, id: string, source: SftSource, resources: UserProfileResourceAdmission) {
   const pending: string[] = [];
-  let bytes = 0, pendingBytes = 0, rowNumber = 0;
+  let bytes = 0, pendingBytes = 0, rowNumber = 0, sftTokens = 0;
   async function flush() {
     await resources.checkWrite?.(pendingBytes + 4096);
     await output.writeFile(pending.join(""), "utf8");
@@ -158,6 +158,7 @@ async function writeSft(output: FileHandle, id: string, source: SftSource, resou
   for await (const row of source.rows) {
     rowNumber++;
     for (const [user, assistant] of sftPairs(row, source.label + " record " + rowNumber)) {
+      sftTokens += Buffer.byteLength(assistant, "utf8") + 1; // ByteTokenizer targets plus one EOS per answer
       const line = JSON.stringify({ omniSft: id, messages: [
         { role: "user", content: user }, { role: "assistant", content: assistant }
       ] }) + "\n";
@@ -169,7 +170,7 @@ async function writeSft(output: FileHandle, id: string, source: SftSource, resou
   if (!rowNumber) throw new Error(source.label + ": the SFT set contains no examples.");
   if (pendingBytes) await flush();
   await output.sync();
-  return bytes;
+  return { bytes, sftTokens };
 }
 
 /** Ordinary, detachable learning data. This never changes About you or starts
@@ -207,7 +208,7 @@ export class StagedLearningTextService {
           const output = await open(this.ownedPath(id), CREATE_OWNED, 0o600);
           const selection: BuildResourceSelection = { id, kind: "files", label: source.label, itemCount: 1, fileCount: 1 };
           staged.push(selection);
-          try { selection.bytes = await writeSft(output, id, source, resources); }
+          try { Object.assign(selection, await writeSft(output, id, source, resources)); }
           finally { await output.close(); }
         }
         // Do not publish any selection until the entire picker batch validates.

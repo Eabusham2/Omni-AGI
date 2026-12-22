@@ -110,6 +110,7 @@ import {
 } from "@shared/uploadSupport";
 import {
   presentTrainingTelemetry,
+  trainingTokenLabel,
   type TrainingTelemetryPresentation
 } from "@shared/trainingTelemetry";
 import type {
@@ -8633,6 +8634,7 @@ function DataWorkspace({
   const progress = activeJob ? jobProgress.percent : persistedCoverage?.complete ? 100 : null;
   const telemetry = activeJob?.telemetry && jobProgress.showTelemetry
     ? presentTrainingTelemetry(activeJob.telemetry) : undefined;
+  const savedTokens = !telemetry && trainingTokenLabel([activeJob ? coverageValue : persistedCoverage]);
 
   useEffect(() => {
     const api = window.omni;
@@ -8721,6 +8723,7 @@ function DataWorkspace({
       <i><b style={progress === null ? undefined : { width: progress + "%" }} /></i>
     </div> : null}
     {telemetry ? <TrainingTelemetryMetrics telemetry={telemetry} /> : null}
+    {savedTokens && <p>{savedTokens}</p>}
     <TrainingEventLog brainId={brain.id} api={window.omni?.brain} job={activeJob} />
     {coverage ? <div className="training-coverage" role="status">
       <strong>{(coverage.processedRecords + coverage.rejectedRecords).toLocaleString()} / {coverage.discoveredRecords.toLocaleString()} records visited</strong>

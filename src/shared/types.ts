@@ -1,4 +1,4 @@
-import type { TrainingTelemetry } from "./trainingTelemetry";
+import type { TrainingTelemetry, TrainingTokenTotals } from "./trainingTelemetry";
 import type { NativeArchitectureDescriptor } from "../main/nativeCoreInventory";
 import type { StandardNativeArchitectureDescriptor } from "../main/standardNativeArchitecture";
 import type { BasicNativeArchitectureDescriptor } from "../main/basicNativeArchitecture";
@@ -814,7 +814,7 @@ export interface PersistedSubstrateOverview {
   latestCompletedCoverage?: PersistedDatasetCoverageSummary;
 }
 
-export interface PersistedDatasetCoverageSummary {
+export interface PersistedDatasetCoverageSummary extends Partial<TrainingTokenTotals> {
   brainId: string;
   manifestId: string;
   manifestHash: string;
@@ -1696,7 +1696,7 @@ export interface TrainingCoverageError {
   count?: number;
 }
 
-export interface TrainingCoverage {
+export interface TrainingCoverage extends Partial<TrainingTokenTotals> {
   schemaVersion: 1;
   manifestId: string;
   requestedEpochs?: number;
@@ -1809,6 +1809,8 @@ export interface DatasetStartRequest extends IngestFilesRequest {
 
 export interface BuildResourceSelection {
   id: string;
+  /** Exact assistant targets measured while staging a supervised set. */
+  sftTokens?: number;
   kind: "files" | "folder";
   label: string;
   itemCount: number;

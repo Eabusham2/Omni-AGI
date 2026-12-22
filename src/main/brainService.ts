@@ -308,6 +308,7 @@ import {
 } from "./dataIngestion";
 import {
   foundationTelemetrySample,
+  trainingTokenTotals,
   normalizePersistedTrainingTelemetry,
   resumeTrainingTelemetry,
   trainingResourceReadings,
@@ -1904,6 +1905,7 @@ function normalizeWorkerTrainingCoverage(
     rejectedRecords,
     discoveredBytes: coverageCount(raw.discoveredBytes, fileBytes),
     processedBytes: coverageCount(raw.processedBytes),
+    ...trainingTokenTotals([raw]),
     shards: coverageCount(raw.shards),
     modalityCounts: raw.modalityCounts ?? {},
     errors: raw.errors ?? [],
@@ -2114,6 +2116,7 @@ function updateIngestionTelemetry(
     detail?.scopeId ?? previous?.nextCheckpoint.scopeId;
   let updated = updateTrainingTelemetry(previous, {
     atMs,
+    ...trainingTokenTotals([coverage]),
     ...(checkpointScopeId
       ? { scopeId: checkpointScopeId }
       : {}),
@@ -12862,6 +12865,9 @@ export class BrainService {
             entryCoverage: TrainingCoverage
           ): TrainingCoverage => ({
             ...coverage,
+            ...trainingTokenTotals(coverage.trainedTokens ? [coverage, entryCoverage] : [entryCoverage]),
+            tokenGoal: coverage.processedFiles + coverage.rejectedFiles + 1 === coverage.discoveredFiles && entryCoverage.tokenGoal
+              ? (coverage.trainedTokens ?? 0) + entryCoverage.tokenGoal : undefined,
             discoveredRecords:
               coverage.discoveredRecords + entryCoverage.discoveredRecords,
             processedRecords:
@@ -13039,6 +13045,7 @@ export class BrainService {
           result.manifestId = manifestId;
           if (collectResults) results.push(result);
           const workerCoverage = result.coverage;
+          Object.assign(coverage, trainingTokenTotals([coverage, workerCoverage]));
           const wholeSourceRejected = Boolean(
             workerCoverage &&
               workerCoverage.discoveredFiles > 0 &&
@@ -13134,6 +13141,8 @@ export class BrainService {
           };
         }
         coverage.processedBytes += entry.bytes;
+        if (coverage.trainedTokens && coverage.processedFiles + coverage.rejectedFiles === coverage.discoveredFiles)
+          coverage.tokenGoal = coverage.trainedTokens;
         cursor.nextEntry = entry.index + 1;
         cursor.nextRecord = 0;
         cursor.processedFiles = coverage.processedFiles + coverage.rejectedFiles;
@@ -13344,7 +13353,7 @@ export class BrainService {
         plugin = { path: prepared.path, evidence };
       }
       return this.ingestConnectedMiniFile(connected, manifest, entry, policy, epoch, forceReplay, jobId, transactionKey, runId,
-        completedReceipt, onWorkerCompleted, signal, connectedMiniRepersonalization, undefined, plugin, alias);
+        completedReceipt, onWorkerCompleted, signal, connectedMiniRepersonalization, undefined, plugin, alias, undefined, onWorkerProgress);
     }
     const noAssets = prepared !== undefined && "state" in prepared && prepared.state === "no-assets";
     if (!noAssets) await this.preflightStart(brainId);
@@ -13847,7 +13856,8 @@ export class BrainService {
     runId: string | undefined, completedReceipt: DatasetEntryReceipt | undefined,
     onWorkerCompleted: (receipt: DatasetEntryReceipt) => Promise<void>, signal?: AbortSignal, reuseIdenticalSource = false,
     requireSourceAuthorization?: () => Promise<void>, plugin?: Readonly<{ path: string; evidence: ConnectedMiniPreparedJsonl }>,
-    parserAlias?: ConnectedMiniParserAlias, webSource?: ConnectedMiniWebSource):
+    parserAlias?: ConnectedMiniParserAlias, webSource?: ConnectedMiniWebSource,
+    onWorkerProgress?: (value: number, message: string, data?: unknown) => void | Promise<void>):
     Promise<{ result: IngestResult; receipt: DatasetEntryReceipt }> {
     const { path, contentSha256: contentHash } = entry, brainId = brain.id, sourceName = basename(path);
     const sft = isStagedSft(path, this.sftDirectory);
@@ -14088,15 +14098,30 @@ export class BrainService {
           await requireSourceAuthorization?.();
           return () => { requireOwner(); requireSelection(); requireSource(); };
         } };
-      const value = await (kind === "audio" ? this.engine.ingestLoadedConnectedMiniAudio({ ...request, kind }, workerPid, nativeSignal, context)
-        : kind === "video" ? this.engine.ingestLoadedConnectedMiniVideo({ ...request, kind }, workerPid, nativeSignal, context)
-          : isConnectedMiniDocumentKind(kind)
-            ? this.engine.ingestLoadedConnectedMiniText({ ...request, kind, committedSqliteSnapshot }, workerPid, nativeSignal, context)
-            : this.engine.ingestLoadedConnectedMiniImage({ ...request, kind }, workerPid, nativeSignal, context));
+      const relay = (event: EngineEvent) => {
+        if (event.type === "job-progress" && event.brainId === brainId && event.jobId === jobId &&
+            typeof event.progress === "number" && objectRecord(event.data)?.datasetProgress) {
+          void Promise.resolve(onWorkerProgress?.(event.progress, event.message ?? "Learning", event.data)).catch(() => undefined);
+        }
+      };
+      const observe = Boolean(jobId && onWorkerProgress && isConnectedMiniDocumentKind(kind));
+      if (observe) this.engine.on?.("event", relay);
+      let value: unknown;
+      try {
+        value = await (kind === "audio" ? this.engine.ingestLoadedConnectedMiniAudio({ ...request, kind }, workerPid, nativeSignal, context)
+          : kind === "video" ? this.engine.ingestLoadedConnectedMiniVideo({ ...request, kind }, workerPid, nativeSignal, context)
+            : isConnectedMiniDocumentKind(kind)
+              ? this.engine.ingestLoadedConnectedMiniText({ ...request, kind, committedSqliteSnapshot }, workerPid, nativeSignal, context)
+              : this.engine.ingestLoadedConnectedMiniImage({ ...request, kind }, workerPid, nativeSignal, context));
+      } finally {
+        if (observe) this.engine.off?.("event", relay);
+      }
       const ack = objectRecord(value);
       if (!ack) throw new Error(`Connected Mini ${label} Encode did not return an owned native acknowledgement.`);
       const projected = await adopt(kind, ack, observedWav, observedGif);
       if (!projected) throw new Error(`Connected Mini ${label} acknowledgement has no exact source trace in its selected native Root.`);
+      if (projected.result.coverage && ack.trainingTokens)
+        projected.result.coverage = { ...projected.result.coverage, ...trainingTokenTotals([ack.trainingTokens]) };
       return projected;
     } finally { await file.close(); }
   }

@@ -136,7 +136,15 @@ class SftTests(unittest.TestCase):
 
     def test_v3_only_labels_assistant_bytes_and_one_eos_per_pair(self):
         self.path.write_text(pair("éabc") + "\n" + pair(" Z\n", "q"*70000))
-        result = self.apply()
+        samples = []
+        def observe(_value, _message, data=None):
+            if data:
+                samples.append(data["datasetProgress"]["coverage"])
+        result = self.apply(progress=observe)
+        self.assertEqual(samples[0]["tokenGoal"], 10)
+        self.assertEqual(samples[1]["trainedTokens"], 6)
+        self.assertEqual(result["coverage"]["trainedTokens"], 10)
+        self.assertGreaterEqual(result["coverage"]["tokenTimeMs"], 0)
         self.assertEqual(self.fixture.decoder.labels, [198, 172, 100, 101, 102, 2, 35, 93, 13, 2])
         self.assertLessEqual(max(self.fixture.decoder.lengths), 9)
         self.assertEqual(result["parameterUpdateSteps"], 2)
@@ -146,6 +154,24 @@ class SftTests(unittest.TestCase):
         self.assertEqual(self.fixture.counters["training_steps"], 2)
         self.apply("b")
         self.assertEqual(self.fixture.counters["training_steps"], 4)
+
+    def test_regular_text_counts_training_targets_not_file_or_padding_bytes(self):
+        source = self.path.with_suffix(".txt")
+        source.write_text("  café!  ", encoding="utf-8")
+        f = self.fixture
+        f.config.online_learning = True
+        f._experience_chunks = AdaptiveBrain._experience_chunks
+        f._reading_chunk_importances = lambda chunks: [1.] * len(chunks)
+        f._integrate_reading_record = lambda *args, **kwargs: None
+        f._can_retain_native_action_policy = lambda: False
+        f.learn_experience = lambda *args, **kwargs: {"assembly_id": "sample", "training": {"loss": 1.}}
+        f.memory.vector_for_text = lambda _: torch.zeros(1)
+        f._optimize_streaming_experience_batch = lambda records, **kwargs: {
+            "loss": 1., "records": len(records), "physical_batch_records": 2, "training_sequence_tokens": 9,
+            "optimizer_steps": 1}
+        result = f.ingest(path=str(source), policy="encode", transaction_key="b"*64)
+        self.assertEqual(result["coverage"]["trainedTokens"], 7)  # Six UTF-8 bytes + EOS
+        self.assertEqual(result["coverage"]["tokenGoal"], 7)
 
     def test_refuses_invalid_rows_even_after_a_valid_pair_before_learning(self):
         for row in ("", "{}", '{"text":"plain"}', "invalid", pair(" "), pair("a\x00b"),
@@ -208,6 +234,7 @@ class SftTests(unittest.TestCase):
         with patch("omni_core.brain.recover_joint_generation", return_value=recovered):
             result = self.apply()
         self.assertEqual(result["recordRecovery"]["resumedRecords"], 1)
+        self.assertEqual(result["coverage"]["trainedTokens"], 4)
         self.assertEqual(result["parameterUpdateSteps"], 2)
         self.assertEqual(self.fixture.decoder.labels, [68, 2, 69, 2])
 

@@ -58,6 +58,8 @@ export interface SpecificLearnRequest {
 }
 export type LearningTaskState = "queued" | "running" | "paused" | "stopped" | "waiting" | "complete" | "failed";
 export interface LearningSourceProgress {
+  /** Available before the worker starts for prevalidated SFT sets. */
+  tokenGoal?: number;
   id: string;
   kind: LearningInput["kind"];
   label: string;

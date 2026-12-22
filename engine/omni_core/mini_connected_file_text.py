@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import re
 import stat
+import time
 
 import torch
 
@@ -456,42 +457,42 @@ def _response(brain, mount, trace_id, receipt, kind, *, retry):
                        "parameter_checksum_changed": True, "raw_text_retained": False, "coverage": coverage}}
 
 
-def ingest_mini_connected_text(worker, brain, path, *, source_name, content_sha256, transaction_key, cancelled=None, parser_alias=None):
+def ingest_mini_connected_text(worker, brain, path, *, source_name, content_sha256, transaction_key, cancelled=None, job_id="", parser_alias=None):
     return _encode_records(worker, brain, path, kind="text", source_name=source_name, content_sha256=content_sha256,
-                           transaction_key=transaction_key, cancelled=cancelled, parser_alias=parser_alias)
+                           transaction_key=transaction_key, cancelled=cancelled, job_id=job_id, parser_alias=parser_alias)
 
 
-def ingest_mini_connected_csv(worker, brain, path, *, source_name, content_sha256, transaction_key, cancelled=None, parser_alias=None):
+def ingest_mini_connected_csv(worker, brain, path, *, source_name, content_sha256, transaction_key, cancelled=None, job_id="", parser_alias=None):
     return _encode_records(worker, brain, path, kind="csv", source_name=source_name, content_sha256=content_sha256,
-                           transaction_key=transaction_key, cancelled=cancelled, parser_alias=parser_alias)
+                           transaction_key=transaction_key, cancelled=cancelled, job_id=job_id, parser_alias=parser_alias)
 
 
-def ingest_mini_connected_jsonl(worker, brain, path, *, source_name, content_sha256, transaction_key, cancelled=None,
+def ingest_mini_connected_jsonl(worker, brain, path, *, source_name, content_sha256, transaction_key, cancelled=None, job_id="",
                                 prepared_plugin=None, parser_alias=None, supervised_fine_tuning=False):
     return _encode_records(worker, brain, path, kind="jsonl", source_name=source_name, content_sha256=content_sha256,
-                           transaction_key=transaction_key, cancelled=cancelled, prepared_plugin=prepared_plugin, parser_alias=parser_alias,
+                           transaction_key=transaction_key, cancelled=cancelled, job_id=job_id, prepared_plugin=prepared_plugin, parser_alias=parser_alias,
                            sft=supervised_fine_tuning)
 
 
-def ingest_mini_connected_parquet(worker, brain, path, *, source_name, content_sha256, transaction_key, cancelled=None, parser_alias=None):
+def ingest_mini_connected_parquet(worker, brain, path, *, source_name, content_sha256, transaction_key, cancelled=None, job_id="", parser_alias=None):
     return _encode_records(worker, brain, path, kind="parquet", source_name=source_name, content_sha256=content_sha256,
-                           transaction_key=transaction_key, cancelled=cancelled, parser_alias=parser_alias)
+                           transaction_key=transaction_key, cancelled=cancelled, job_id=job_id, parser_alias=parser_alias)
 
 
-def ingest_mini_connected_arrow(worker, brain, path, *, source_name, content_sha256, transaction_key, cancelled=None, parser_alias=None):
+def ingest_mini_connected_arrow(worker, brain, path, *, source_name, content_sha256, transaction_key, cancelled=None, job_id="", parser_alias=None):
     return _encode_records(worker, brain, path, kind="arrow", source_name=source_name, content_sha256=content_sha256,
-                           transaction_key=transaction_key, cancelled=cancelled, parser_alias=parser_alias)
+                           transaction_key=transaction_key, cancelled=cancelled, job_id=job_id, parser_alias=parser_alias)
 
 
-def ingest_mini_connected_pdf(worker, brain, path, *, source_name, content_sha256, transaction_key, cancelled=None, parser_alias=None):
+def ingest_mini_connected_pdf(worker, brain, path, *, source_name, content_sha256, transaction_key, cancelled=None, job_id="", parser_alias=None):
     return _encode_records(worker, brain, path, kind="pdf", source_name=source_name, content_sha256=content_sha256,
-                           transaction_key=transaction_key, cancelled=cancelled, parser_alias=parser_alias)
+                           transaction_key=transaction_key, cancelled=cancelled, job_id=job_id, parser_alias=parser_alias)
 
 
-def ingest_mini_connected_sqlite(worker, brain, path, *, source_name, content_sha256, transaction_key, cancelled=None, parser_alias=None,
+def ingest_mini_connected_sqlite(worker, brain, path, *, source_name, content_sha256, transaction_key, cancelled=None, job_id="", parser_alias=None,
                                  committed_sqlite_snapshot=False):
     return _encode_records(worker, brain, path, kind="sqlite", source_name=source_name, content_sha256=content_sha256,
-                           transaction_key=transaction_key, cancelled=cancelled, parser_alias=parser_alias,
+                           transaction_key=transaction_key, cancelled=cancelled, job_id=job_id, parser_alias=parser_alias,
                            committed_sqlite_snapshot=committed_sqlite_snapshot)
 
 
@@ -516,7 +517,7 @@ def _train_file_pair(brain, mount, hosts, human, response, limit, boundary, labe
 
 
 def _encode_records(worker, brain, path, *, kind, source_name, content_sha256, transaction_key, cancelled,
-                    prepared_plugin=None, parser_alias=None, committed_sqlite_snapshot=False, sft=False):
+                    prepared_plugin=None, parser_alias=None, committed_sqlite_snapshot=False, sft=False, job_id=""):
     """Apply all verified records; expose only one observed native Root."""
     from .brain import _iso_now
     from .unlearning_fence import reject_source
@@ -605,6 +606,10 @@ def _encode_records(worker, brain, path, *, kind, source_name, content_sha256, t
                 windows, records, learned_bytes, weighted_loss = 0, 0, 0, 0.
                 typed, pair_count, target_windows, targets = 0, 0, 0, 0
                 ordered_rows = sha256() if census is not None else None
+                started_at = time.monotonic()
+                last_report = started_at
+                goal = None if census is None else (0 if sft else census[1] + census[0]) + (
+                    census[5] if kind in _DIALOGUE_KINDS else 0)
                 rows = (_iter_text_stream(stream, "verified text", coverage, _RECORD_CHARS) if kind == "text"
                         else _source_rows(kind, stream, coverage, working, check, sft_id))
                 with parser_cancellation(check), closing(rows) as source:
@@ -656,6 +661,20 @@ def _encode_records(worker, brain, path, *, kind, source_name, content_sha256, t
                             target_windows += measured["target_windows"]
                             targets += measured["target_tokens"]
                             weighted_loss += measured["loss"]
+                        # Each region consumes the same targets. Count the
+                        # normalized sequence once, never once per region.
+                        trained = targets + (0 if sft else learned_bytes + records)
+                        now = time.monotonic()
+                        if job_id and (records == 1 or now - last_report >= .25):
+                            last_report = now
+                            live = coverage.as_dict()
+                            live.update(trainedTokens=trained, tokenTimeMs=round((now - started_at) * 1000))
+                            if goal is not None:
+                                live["tokenGoal"] = goal
+                            worker.notify("job-progress", brain_id=brain.brain_id, job_id=job_id,
+                                progress=min(.99, coverage.processed_bytes / max(1, extent)),
+                                message=f"Learning {label} record {records}",
+                                data={"datasetProgress": {"currentRecord": records, "coverage": live}})
                 if kind not in _SEEKABLE_KINDS:
                     require_consumed()
                 consumed_census = None if ordered_rows is None else (records, learned_bytes, ordered_rows.digest())
@@ -703,4 +722,8 @@ def _encode_records(worker, brain, path, *, kind, source_name, content_sha256, t
                 if started:
                     mount.retiring = True
                 raise
-        return _response(brain, mount, trace_id, receipt, kind, retry=False)
+        result = _response(brain, mount, trace_id, receipt, kind, retry=False)
+        # Timing is observational, not part of the sealed native receipt.
+        result["trainingTokens"] = {"trainedTokens": trained, "tokenGoal": trained,
+                                    "tokenTimeMs": round((now - started_at) * 1000)}
+        return result

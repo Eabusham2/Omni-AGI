@@ -17,6 +17,7 @@ import {
 } from "./buildInitializationPlan";
 import { BuildResourceSelectionStore } from "./buildResourceSelections";
 import { isSftSelectionId } from "./sftSelection";
+import { trainingTokenTotals, type TrainingTokenTotals } from "../shared/trainingTelemetry";
 import { randomUUID } from "node:crypto";
 import { performance } from "node:perf_hooks";
 import { TrainingEventRecorder } from "./trainingEventRecorder";
@@ -351,6 +352,18 @@ export class BuildInitializationCoordinator {
     } else if (miniBuild && plan.tasks.some(task => task.state !== "complete")) {
       await this.service.reopenMiniPrimaryKvBuild(brain, plan.foundation);
     }
+    // Count already-staged answer targets without opening a file or scanning
+    // a stream just to display its total. A missing denominator stays unknown.
+    const remainingTokens = new Map<number, number>();
+    let remaining = 0;
+    for (let i = plan.tasks.length - 1; i >= 0; i--) {
+      const task = plan.tasks[i]!;
+      remainingTokens.set(i, remaining);
+      if (task.kind !== "selection" || !isInitialSft(task)) break;
+      const targets = (await this.selections.get(task.selectionId))?.sftTokens;
+      if (!targets) break;
+      remaining += targets;
+    }
     for (let index = 0; index < plan.tasks.length; index += 1) {
       plan = await this.requiredPlan(brainId);
       const task = plan.tasks[index]!;
@@ -361,7 +374,9 @@ export class BuildInitializationCoordinator {
         task,
         index,
         plan.tasks.length,
-        onLearningProgress
+        onLearningProgress,
+        trainingTokenTotals(plan.tasks.slice(0, index).map(previous => previous.telemetry)),
+        remainingTokens.get(index)
       );
     }
     const completed = await this.completePlan(await this.repository.get(brainId), miniBuild);
@@ -377,7 +392,9 @@ export class BuildInitializationCoordinator {
     task: InitialLearningTask,
     index: number,
     total: number,
-    onProgress?: (event: InitialLearningProgress) => void
+    onProgress: ((event: InitialLearningProgress) => void) | undefined,
+    prior: Partial<TrainingTokenTotals>,
+    laterTokens: number | undefined
   ): Promise<void> {
     await this.plans.taskState(brainId, task.id, "running", {
       ...(task.kind === "selection" && task.manifestId
@@ -464,10 +481,19 @@ export class BuildInitializationCoordinator {
     };
     const reportProgress = (changed: RuntimeJob): void => {
       persistTelemetry(changed, terminalStates.has(changed.state));
+      // Persist per-source readings; only the Build display combines them.
+      const telemetry = changed.telemetry && {
+        ...changed.telemetry,
+        ...(prior.trainedTokens ? trainingTokenTotals([prior, changed.telemetry]) : {})
+      };
+      if (telemetry && index + 1 < total) {
+        if (laterTokens !== undefined && telemetry.tokenGoal) telemetry.tokenGoal += laterTokens;
+        else delete telemetry.tokenGoal;
+      }
       onProgress?.({
         progress: (index + changed.progress) / Math.max(1, total),
         label: changed.label,
-        job: changed
+        job: telemetry ? { ...changed, telemetry } : changed
       });
     };
     const relay = ({ job: changed }: RuntimeJobEvent): void => {

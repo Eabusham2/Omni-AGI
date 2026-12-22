@@ -25,6 +25,7 @@ import {
 } from "node:path";
 import { once } from "node:events";
 import { DatabaseSync } from "node:sqlite";
+import { trainingTokenTotals } from "../shared/trainingTelemetry";
 import type { WebLearningPolicy, WebSourceProvenance } from "../shared/learning";
 import { validateWebLearningPolicy } from "./webLearningPolicy";
 import { openLearningRelocations } from "./learningSourceRelocation";
@@ -1622,6 +1623,7 @@ export class DatasetManifestStore {
         manifestId: manifest.id,
         manifestHash: manifest.manifestHash,
         source: "validated-dataset-progress",
+        ...trainingTokenTotals([coverage]),
         discoveredFiles: coverage.discoveredFiles,
         processedFiles: coverage.processedFiles,
         rejectedFiles: coverage.rejectedFiles,

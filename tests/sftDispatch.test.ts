@@ -11,6 +11,20 @@ import { StagedLearningTextService } from "../src/main/stagedLearningText";
 import { cloneLearningWorkspace } from "../src/main/learningWorkspacePortability";
 import { DEFAULT_CONFIG } from "../src/shared/types";
 import type { EngineSupervisor } from "../src/main/engineSupervisor";
+import { compactTrainingNumber, normalizePersistedTrainingTelemetry, presentTrainingTelemetry,
+  trainingTokenLabel, updateTrainingTelemetry } from "../src/shared/trainingTelemetry";
+
+it("shows measured training targets and a time-weighted TPS, never treating source bytes as tokens", () => {
+  const sample = { trainedTokens: 123400000, tokenGoal: 34120000000, tokenTimeMs: 2000000 };
+  const progress = updateTrainingTelemetry(undefined, { atMs: 1000, recordsCompleted: 2, bytesCompleted: 7, ...sample });
+  const restored = normalizePersistedTrainingTelemetry(progress)!;
+  expect(presentTrainingTelemetry(restored).throughput).toContain("123.4m / 34.12b tokens · 61.7k TPS");
+  expect(trainingTokenLabel([{ trainedTokens: 100, tokenTimeMs: 1000 },
+    { trainedTokens: 300, tokenTimeMs: 1000 }])).toBe("400 / … tokens · 200 TPS");
+  expect(trainingTokenLabel([{ trainedTokens: 0, tokenTimeMs: 0, tokenGoal: 5050 }])).toBe("0 / 5.05k tokens · Measuring TPS…");
+  expect(trainingTokenLabel([{ processedBytes: 1200 }])).toBeUndefined();
+  expect(compactTrainingNumber(999999)).toBe("1m");
+});
 
 it("does not treat an arbitrary file with the same name as an SFT selection", () => {
   const name = "sft-4d763a79-f9fb-40f5-b337-2afbfb85e2cd.jsonl";
@@ -47,6 +61,7 @@ it("keeps SFT selected through the real dataset manifest and never reissues a co
       return { transactionKey: params.transactionKey, source: { parameter_update_steps: 10,
         parameter_checksum_changed: true }, coverage: { discoveredFiles: 1, completedFiles: 1,
         rejectedFiles: 0, discoveredRecords: 10, processedRecords: 10, rejectedRecords: 0,
+        trainedTokens: 625, tokenTimeMs: 500, tokenGoal: 625,
         processedBytes: set!.bytes, shards: 0, modalityCounts: { text: 10 }, errors: [], complete: true } };
     } } as unknown as EngineSupervisor;
     const service = new BrainService(repository, worker, undefined, undefined, undefined, undefined, directory);
@@ -58,8 +73,8 @@ it("keeps SFT selected through the real dataset manifest and never reissues a co
     expect(dispatched).toHaveLength(0);
     const apply = () => service.ingestManifest(document.id, manifest.id, "encode", undefined, undefined,
       false, 1, false, "sft-test", undefined, undefined, false, true);
-    expect((await apply()).coverage.complete).toBe(true);
-    expect((await apply()).coverage.complete).toBe(true);
+    expect((await apply()).coverage).toMatchObject({ complete: true, trainedTokens: 625, tokenGoal: 625, tokenTimeMs: 500 });
+    expect((await apply()).coverage).toMatchObject({ complete: true, trainedTokens: 625, tokenGoal: 625, tokenTimeMs: 500 });
     expect(dispatched).toHaveLength(1);
     expect(dispatched[0]?.path).toBe(await realpath(selected!.paths[0]!));
     expect(dispatched[0]).toMatchObject({ kind: "jsonl", supervisedFineTuning: true, allowReplay: true,

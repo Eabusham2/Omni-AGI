@@ -82,11 +82,13 @@ def iter_sft_records(stream, name, coverage, *, policy, check, expected_id, dige
 def preflight_sft(path, policy, check):
     """Validate the entire selection during the mandatory pre-learning hash."""
     coverage, digest = DatasetCoverage(), hashlib.sha256()
+    target_tokens = 0
     with path.open("rb") as stream, closing(iter_sft_records(
             stream, path.name, coverage, policy=policy, check=check, expected_id=path.stem, digest=digest)) as records:
         for record in records:
+            target_tokens += len(record.provenance["dialoguePairs"][0]["brain"].encode("utf-8")) + 1
             del record
-    return digest.hexdigest(), coverage.processed_records
+    return digest.hexdigest(), coverage.processed_records, target_tokens
 
 
 def validate_ultra_resume(brain):

@@ -9,6 +9,7 @@ import { InitialLearningMaterials } from "./InitialLearningMaterials";
 import { SftPicker } from "./SftPicker";
 import { DatasetOrder, moveDataset } from "./DatasetOrder";
 import { sftLearnRequest } from "./sftDraft";
+import { trainingTokenLabel } from "../../shared/trainingTelemetry";
 import type { StarterMaterialsApi } from "../../shared/starterMaterials";
 import type { LocalTeacherApi } from "../../shared/localTeacher";
 import { drainLearningTaskEvents, learningConstraints, learningSourcePercent, learningTaskStatus, mergeLearningTasks } from "./learningPresentation";
@@ -219,6 +220,10 @@ function LearningWorkspaceInstance({ brainId, api, questions, data, starterMater
     finally { submitting.current = false; if (alive.current) setBusy(false); }
   };
   const percent = task ? learningSourcePercent(task) : undefined;
+  const tokens = task && trainingTokenLabel(task.sources.map(source =>
+    source.tokenGoal && source.coverage?.trainedTokens === undefined
+      ? { trainedTokens: 0, tokenTimeMs: 0, tokenGoal: source.tokenGoal }
+      : source.coverage));
   const terminal = task && ["complete", "stopped", "failed"].includes(task.state);
   const hasSources = Boolean(text.trim() || urls.trim() || datasets.length);
   const orderLocked = busy || choosing || materialsBusy || removingMaterials > 0;
@@ -293,6 +298,7 @@ function LearningWorkspaceInstance({ brainId, api, questions, data, starterMater
         </button></li>)}</ul> : <p>No tasks yet.</p>}</aside>
       <div className="surface learning-workspace__task" ref={taskPanel}>
         {task ? <><h2>{task.label}</h2><p role="status" aria-live="polite">{learningTaskStatus(task)} · {task.phase}{percent ? ` · ${task.currentSource ? "current source " : ""}${percent}` : ""}</p>
+          {tokens && <p>{tokens}</p>}
           {task.currentSource && task.state === "running" ? <p>Remaining time: estimating · {task.phase}</p> : null}
           <div className="learning-workspace__actions">
             {["queued", "running", "waiting"].includes(task.state) ? <button className="button button--secondary" type="button" disabled={busy} onClick={() => void control("pause")}>Pause</button> : null}
