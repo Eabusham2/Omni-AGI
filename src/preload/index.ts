@@ -158,6 +158,10 @@ const api: OmniApi = {
   },
   teaching: { teach: request => invoke(IPC.teaching.teach, request) },
   remoteHosting: {
+    ...(!hostedRenderer ? {
+      startModal: (request: import("../shared/remoteHosting").ModalHostRequest) => invoke<import("../shared/remoteHosting").RemoteHostProfile | null>(IPC.remoteHosting.startModal, request),
+      stopModal: (id: string, revision: number) => invoke<boolean>(IPC.remoteHosting.stopModal, id, revision)
+    } : {}),
     context: () => invoke(IPC.remoteHosting.context),
     list: () => invoke(IPC.remoteHosting.list),
     save: request => invoke(IPC.remoteHosting.save, request),

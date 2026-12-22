@@ -15,6 +15,9 @@
 .remote-hosting-controls__editor form,.remote-hosting-controls__editor>button{margin-top:12px}
 .remote-hosting-controls fieldset{display:grid;gap:12px;min-width:0;margin:0;padding:0;border:0}
 .remote-hosting-controls legend{margin-bottom:10px;font-weight:600}
+.remote-hosting-controls fieldset.remote-hosting-controls__modal{margin-top:12px}
+.remote-hosting-controls__modal>div{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(120px,100%),1fr));gap:10px}
+.remote-hosting-controls__modal>.button{justify-self:start}
 .remote-hosting-controls__handoff,.remote-hosting-controls__confirmation{padding:12px;border:1px solid var(--border);border-radius:9px;background:var(--canvas-raised)}
 .remote-hosting-controls__handoff>.button,.remote-hosting-controls__add{justify-self:start}
 .remote-hosting-controls__error{padding:10px 12px;border-radius:8px;background:color-mix(in srgb,var(--danger) 15%,var(--surface))}

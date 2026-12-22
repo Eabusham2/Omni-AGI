@@ -22,7 +22,15 @@ Copying keeps the original brain on your device and creates a private copy on th
 
 You can also open **Server-hosted brains** from Home and choose **Open server library**. Selecting a server alone does not copy, start or load a brain.
 
-The server must already have Omni installed and running. Omni does not buy a rental or configure a cloud account for you.
+For a manually added server, install and start the host first. To rent a temporary GPU directly, use Modal instead.
+
+### Start a Modal.com GPU session
+
+1. On your desktop, install the [Modal Python SDK](https://modal.com/docs/guide) with Python 3.11 or newer and run `python -m modal setup` for your account. For a virtual environment, set `OMNI_MODAL_PYTHON` to the absolute path of its Python executable before starting the desktop app. The desktop needs access to secure credential storage.
+2. Under **Execution host → Server or accelerator rental → Modal.com · GPU rental**, choose a GPU, RAM and time limit. Click **Choose package & review** and select a trusted Linux x64 (amd64) `.deb` for the same app and version as your desktop. GPU support depends on the packaged worker. For full CUDA support use a Linux x64 build made with `OMNI_ENGINE_BUILD_PROFILE=cuda128`.
+3. Review the file and resources before choosing **Start paid session**. This uploads the selected package to Modal, builds a remote image and starts a billable server with an encrypted connection. Your Modal login stays on this device. The server receives a new session credential. No brain or dataset is transferred until you choose one.
+4. Open the server library, continue setup there, or copy an unloaded brain. Check the detected GPU in the remote workspace. The remote copy does not sync back automatically.
+5. **Export to your device regularly.** [GPU sessions can be interrupted](https://modal.com/docs/guide/sandbox-resources), and their temporary storage is lost when they end. After exporting, close hosted windows, select the saved server on your desktop and choose **Stop Modal session**. Closing the app or removing a saved connection does not stop the rental. If startup or shutdown is interrupted, check the [Modal dashboard](https://modal.com/apps) before retrying.
 
 ### Groq online is separate advice
 

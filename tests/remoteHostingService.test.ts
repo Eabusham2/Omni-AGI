@@ -25,6 +25,22 @@ function fixture(optionalCapabilities: string[] = []) {
   return { service, source, clients, views, prepareCopy, profiles };
 }
 describe("per-brain full-host ownership coordinator (inert)", () => {
+  it("protects open rentals and retains their connection until termination succeeds", async () => {
+    const f = fixture(), terminate = vi.fn();
+    await f.service.open({ hostId: "1" });
+    await expect(f.service.stopRental("1", 1, terminate)).rejects.toThrow("Close");
+    f.views[0].closed();
+    await expect(f.service.stopRental("1", 2, terminate)).rejects.toThrow("Refresh");
+    expect(terminate).not.toHaveBeenCalled();
+    terminate.mockRejectedValueOnce(new Error("offline"));
+    await expect(f.service.stopRental("1", 1, terminate)).rejects.toThrow("offline");
+    expect(f.source.remove).not.toHaveBeenCalled();
+    await f.service.stopRental("1", 1, async () => {
+      await expect(f.service.open({ hostId: "1" })).rejects.toThrow("stopping");
+    });
+    expect(f.source.remove).toHaveBeenCalledExactlyOnceWith("1", 1);
+    await f.service.close();
+  });
   it("leaves local context and profile browsing inert, without starting workers or connecting", async () => {
     const f = fixture(); expect(f.service.context(9)).toEqual({ mode: "local" });
     expect(await f.service.list()).toHaveLength(2); expect(f.clients).toHaveLength(0); expect(f.prepareCopy).not.toHaveBeenCalled();

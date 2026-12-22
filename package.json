@@ -89,6 +89,7 @@
         "from": "scripts/google-cloud-tpu-host.py",
         "to": "tools/google-cloud-tpu-host.py"
       },
+      { "from": "scripts/modal-host.py", "to": "tools/modal-host.py" },
       {
         "from": "engine",
         "to": "engine",

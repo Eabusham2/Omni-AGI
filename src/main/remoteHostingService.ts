@@ -32,19 +32,34 @@ const ownerId = (value: unknown): string => {
 export class RemoteHostingService {
   private readonly bindings = new Map<number, Binding>();
   private readonly opening = new Map<Client, string>();
+  private readonly stopping = new Set<string>();
   private closing = false;
   constructor(private readonly options: RemoteHostingServiceOptions) {}
   context(senderId: number): RemoteHostingContext { return structuredClone(this.bindings.get(senderId)?.context ?? { mode: "local" }); }
   owns(senderId: number): boolean { return this.bindings.has(senderId); }
   list(): Promise<RemoteHostProfile[]> { return this.options.profiles.list(); }
   async save(request: RemoteHostSaveRequest): Promise<RemoteHostProfile> {
+    if (request?.id && this.stopping.has(request.id)) throw new Error("This rental is stopping.");
     if (request?.id && ([...this.opening.values()].includes(request.id) || [...this.bindings.values()].some(binding => binding.context.host?.id === request.id)))
       throw new Error("Close this server's hosted windows before changing its connection settings.");
     return this.options.profiles.save(request);
   }
   async remove(id: string, expectedRevision: number): Promise<void> {
+    if (this.stopping.has(id)) throw new Error("This rental is stopping.");
     if ([...this.opening.values()].includes(id) || [...this.bindings.values()].some(binding => binding.context.host?.id === id)) throw new Error("Close this server's hosted windows before removing its connection.");
     return this.options.profiles.remove(id, expectedRevision);
+  }
+  async stopRental(id: string, revision: number, terminate: () => Promise<void>): Promise<void> {
+    if (this.stopping.has(id) || [...this.opening.values()].includes(id) ||
+        [...this.bindings.values()].some(binding => binding.context.host?.id === id))
+      throw new Error("Close the hosted windows before stopping this rental.");
+    this.stopping.add(id);
+    try {
+      const current = await this.options.profiles.getWithToken(id);
+      if (current.revision !== revision) throw new Error("Refresh the saved connection before stopping it.");
+      await terminate();
+      await this.options.profiles.remove(id, revision);
+    } finally { this.stopping.delete(id); }
   }
   private async health(client: Client): Promise<RemoteHostHealth> {
     const health = await client.health();
@@ -65,6 +80,7 @@ export class RemoteHostingService {
     if (request.copyLocalBrainId) ownerId(request.copyLocalBrainId);
     if (request.brainId) ownerId(request.brainId);
     const privateProfile = await this.options.profiles.getWithToken(request.hostId);
+    if (this.stopping.has(request.hostId)) throw new Error("This rental is stopping.");
     const { token: _secret, ...profile } = privateProfile;
     let autoImport: string | undefined, view: HostedStudioView | undefined, disconnected = false;
     const client = this.options.createClient(privateProfile, () => { const path = autoImport; autoImport = undefined; return path; });

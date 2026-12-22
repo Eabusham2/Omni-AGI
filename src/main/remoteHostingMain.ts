@@ -1,7 +1,9 @@
 import { hostname } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { BrowserWindow, dialog, ipcMain, safeStorage, type IpcMainInvokeEvent, type OpenDialogOptions, type SaveDialogOptions, type MessageBoxOptions } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, safeStorage, type IpcMainInvokeEvent, type OpenDialogOptions, type SaveDialogOptions, type MessageBoxOptions } from "electron";
+import packageMetadata from "../../package.json";
+import { checkedModalRequest, modalRunner, startModalHost, stopModalHost } from "./modalHost";
 import { IPC } from "../shared/ipc";
 import { REMOTE_HOST_CAPABILITIES, REMOTE_HOST_HISTORY_OPT_OUT } from "../shared/remoteHosting";
 import type { RemoteHostOpenRequest, RemoteHostSaveRequest } from "../shared/remoteHosting";
@@ -29,8 +31,9 @@ export async function initializeRemoteHosting(options: {
 }): Promise<{ service: RemoteHostingService; gateway?: RemoteHostGateway; holdAdmissions(): () => void; close(): Promise<void>; dispose(): void }> {
   let admissionHolds = 0;
   const requireAdmission = (): void => { if (admissionHolds) throw new Error("Studio is reaching its saved shutdown boundary. No new hosting operation was started."); };
+  const canEncrypt = () => safeStorage.isEncryptionAvailable() && (process.platform !== "linux" || safeStorage.getSelectedStorageBackend() !== "basic_text");
   const profiles = new RemoteHostProfiles({ directory: join(options.deviceRoot, "remote-hosts"), crypto: {
-    available: () => safeStorage.isEncryptionAvailable() && (process.platform !== "linux" || safeStorage.getSelectedStorageBackend() !== "basic_text"),
+    available: canEncrypt,
     encrypt: value => safeStorage.encryptString(value), decrypt: value => safeStorage.decryptString(value)
   } });
   const windows = new Map<object, BrowserWindow>();
@@ -73,6 +76,45 @@ export async function initializeRemoteHosting(options: {
     ipcMain.handle(channel, (event, ...args) => { trusted(event); return listener(event, ...args); }); channels.push(channel);
   };
   handle(IPC.remoteHosting.context, event => service.context(event.sender.id));
+  const runModal = modalRunner(app.isPackaged ? join(process.resourcesPath, "tools", "modal-host.py")
+    : join(app.getAppPath(), "scripts", "modal-host.py"), packageMetadata.name, options.appVersion);
+  const localOwner = (event: IpcMainInvokeEvent) => {
+    requireAdmission();
+    const owner = options.mainWindow();
+    if (options.server || !owner || owner.isDestroyed() || event.sender !== owner.webContents || service.owns(event.sender.id))
+      throw new Error("Modal sessions are managed from the local desktop only.");
+    return owner;
+  };
+  let launching = false;
+  handle(IPC.remoteHosting.startModal, async (event, value) => {
+    const owner = localOwner(event), request = checkedModalRequest(value);
+    if (launching || !canEncrypt()) throw new Error("Wait for launch to finish and unlock secure credential storage.");
+    launching = true;
+    try {
+      const selected = await dialog.showOpenDialog(owner, { title: `Choose ${packageMetadata.build.productName} ${options.appVersion} Linux amd64 package`,
+        properties: ["openFile"], filters: [{ name: "Linux amd64 package", extensions: ["deb"] }] });
+      const path = selected.filePaths[0];
+      if (selected.canceled || !path) return null;
+      const answer = await dialog.showMessageBox(owner, { type: "warning", buttons: ["Cancel", "Start paid session"],
+        defaultId: 0, cancelId: 0, message: `Start a Modal ${request.gpu} for up to ${request.minutes} minutes?`,
+        detail: `Uses your Modal account with 2 CPU cores and ${request.ram} GiB RAM. Only this package will be uploaded now:\n${path}\n\nUse a trusted package. Billing continues after closing the window. Export changes before stopping or expiry; session storage is temporary.` });
+      if (answer.response !== 1) return null;
+      localOwner(event);
+      return await startModalHost(request, path, runModal, profile => service.save(profile));
+    } finally { launching = false; }
+  });
+  handle(IPC.remoteHosting.stopModal, async (event, id: string, expectedRevision: number) => {
+    const owner = localOwner(event);
+    const profile = await profiles.getWithToken(id);
+    if (expectedRevision !== profile.revision) throw new Error("Refresh the connection before stopping it.");
+    const answer = await dialog.showMessageBox(owner, { type: "warning", buttons: ["Cancel", "Stop and discard remote data"],
+      defaultId: 0, cancelId: 0, message: `Stop ${profile.name}?`,
+      detail: "This ends the paid session and destroys its temporary storage, including unexported work. Export your brain and close its remote windows first. Local files are unaffected." });
+    if (answer.response !== 1) return false;
+    localOwner(event);
+    await service.stopRental(id, expectedRevision, () => stopModalHost(profile, runModal));
+    return true;
+  });
   handle(IPC.remoteHosting.list, () => service.list());
   handle(IPC.remoteHosting.save, (_event, request: RemoteHostSaveRequest) => { requireAdmission(); return service.save(request); });
   handle(IPC.remoteHosting.remove, (_event, id: string, revision: number) => { requireAdmission(); return service.remove(id, revision); });

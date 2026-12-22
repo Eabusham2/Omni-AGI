@@ -34,7 +34,7 @@ describe("versioned ordinary documentation curriculum", () => {
     const pack = declaredDocumentationCurriculumPack();
     expect(pack).toMatchObject({
       format: "omni-ordinary-document-curriculum",
-      version: 53,
+      version: 54,
       id: "omni-v2-user-documentation-35",
       ordinaryNeuralLearning: true,
       hiddenPrompt: false,

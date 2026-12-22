@@ -12,6 +12,7 @@ export const IPC = {
   },
   teaching: { teach: "omni:teaching:teach" },
   remoteHosting: { context: "omni:remote-hosting:context", list: "omni:remote-hosting:list", save: "omni:remote-hosting:save",
+    startModal: "omni:remote-hosting:modal-start", stopModal: "omni:remote-hosting:modal-stop",
     remove: "omni:remote-hosting:remove", check: "omni:remote-hosting:check", open: "omni:remote-hosting:open",
     invoke: "omni:remote-hosting:invoke", window: "omni:remote-hosting:window", connection: "omni:remote-hosting:connection" },
   pluginBackend: { inspect: "omni:plugin-backend:inspect", configure: "omni:plugin-backend:configure", revoke: "omni:plugin-backend:revoke" },

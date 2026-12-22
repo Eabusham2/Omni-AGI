@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState } from "react";
+import { isModalTunnel, MODAL_GPUS, MODAL_MINUTES, MODAL_RAM_GIB, type ModalHostRequest } from "../../shared/remoteHosting";
 import type { RemoteHostHealth, RemoteHostProfile, RemoteHostSaveRequest, RemoteHostingApi, RemoteHostingContext } from "../../shared/remoteHosting";
 import type { ExternalAdviceApi } from "../../shared/externalAdvice";
 import "./remoteHostingControls.css";
@@ -19,6 +20,33 @@ export function GroqOnlineControls({ api = currentAdviceApi(), disabled = false 
     <button type="button" className="button" disabled={disabled || !api} onClick={() => window.dispatchEvent(new CustomEvent("omni-open-model-connections"))}>
       Model connections
     </button>
+  </details>;
+}
+
+export function ModalHostControls({ disabled, starting, onStart }: {
+  disabled: boolean; starting: boolean; onStart: (request: ModalHostRequest) => void;
+}) {
+  const [gpu, setGpu] = useState("L4"), [ram, setRam] = useState(16), [minutes, setMinutes] = useState(60);
+  return <details className="remote-hosting-controls__editor">
+    <summary>Modal.com · GPU rental</summary>
+    <fieldset disabled={disabled} className="remote-hosting-controls__modal">
+      <p>Use your Modal account and a matching Linux amd64 .deb with GPU support. Install the Modal Python SDK and run <code>modal setup</code> on this device first.</p>
+      <div>
+        <label>GPU<select value={gpu} onChange={event => setGpu(event.currentTarget.value)}>
+          {MODAL_GPUS.map(value => <option key={value}>{value}</option>)}
+        </select></label>
+        <label>RAM<select value={ram} onChange={event => setRam(Number(event.currentTarget.value))}>
+          {MODAL_RAM_GIB.map(value => <option key={value} value={value}>{value} GiB</option>)}
+        </select></label>
+        <label>Time limit<select value={minutes} onChange={event => setMinutes(Number(event.currentTarget.value))}>
+          {MODAL_MINUTES.map(value => <option key={value} value={value}>{value < 60 ? value + " min" : value / 60 + " h"}</option>)}
+        </select></label>
+      </div>
+      <p className="remote-hosting-controls__note">Paid, temporary session. Export your work before stopping or expiry. Starting a server does not copy a brain.</p>
+      <button type="button" className="button" onClick={() => onStart({ gpu, ram, minutes })}>
+        {starting ? "Preparing Modal session…" : "Choose package & review"}
+      </button>
+    </fieldset>
   </details>;
 }
 
@@ -51,6 +79,7 @@ export function RemoteHostingControls({ brainId, page, api = currentApi(), disab
   const ready = loadedScope === scope && Boolean(context);
   const activeContext = ready ? context : undefined;
   const selected = ready ? profiles.find(profile => profile.id === selectedId) : undefined;
+  const modalSession = selected && isModalTunnel(selected.endpoint);
   const visibleDraft = ready ? draft : undefined;
   const targetPage: HostingPage = page ?? context?.page ?? (brainId ? "rcc" : "build");
   const owned = (): boolean => mounted.current && owner.current.scope === scope && owner.current.api === api;
@@ -135,6 +164,14 @@ export function RemoteHostingControls({ brainId, page, api = currentApi(), disab
       {ready && location === "local" ? <p>Use the existing local RAM, accelerator and storage settings below.</p> : null}
       {ready && location === "remote" ? <div className="remote-hosting-controls__remote">
         <p>Connect to an Omni full-host server on your own machine or accelerator rental. Selecting one does not copy or start a brain.</p>
+        {api.startModal ? <ModalHostControls disabled={locked} starting={busy === "modal-start"}
+          onStart={request => void run("modal-start", async current => {
+            const profile = await api.startModal!(request);
+            if (!profile || !current()) return;
+            setProfiles(values => [...values, profile]); setSelectedId(profile.id);
+            setToken(""); setDraft(undefined); setHealth(undefined);
+            setNotice("Modal server ready. Open the server library or continue setup here.");
+          }, "Could not start the server. Check Modal setup, secure storage and the package version. Check your Modal dashboard before retrying.")} /> : null}
         {profiles.length ? <label>Server<select aria-label="Saved Omni server" value={selectedId} disabled={locked} onChange={event => {
           if (!editable()) return;
           setSelectedId(event.currentTarget.value); setToken(""); setDraft(undefined); setRemoveId(""); setHealth(undefined); setError(""); setNotice("");
@@ -143,9 +180,18 @@ export function RemoteHostingControls({ brainId, page, api = currentApi(), disab
           <div className="remote-hosting-controls__actions">
             <button type="button" className="button" disabled={locked || !selected.hasCredential} onClick={() => check(selected)}>Check connection</button>
             <button type="button" className="button" disabled={locked || !selected.hasCredential} onClick={() => openLibrary(selected)}>Open server library</button>
+            {modalSession && api.stopModal ? <button type="button" className="button" disabled={locked} onClick={() => void run("modal-stop", async current => {
+              if (!await api.stopModal!(selected.id, selected.revision) || !current()) return;
+              setProfiles(values => values.filter(profile => profile.id !== selected.id));
+              setSelectedId(profiles.find(profile => profile.id !== selected.id)?.id ?? "");
+              setHealth(undefined); setToken(""); setDraft(undefined); setNotice("Modal session stopped.");
+            }, "Close the hosted windows and try again. Check your Modal dashboard if the session has expired.")}>
+              {busy === "modal-stop" ? "Stopping…" : "Stop Modal session"}
+            </button> : null}
             <button type="button" className="button button--ghost" disabled={locked} onClick={() => edit(selected)}>Edit connection</button>
             <button type="button" className="button button--ghost" disabled={locked} onClick={() => { if (!editable()) return; setRemoveId(selected.id); setDraft(undefined); setToken(""); setError(""); setNotice(""); }}>Remove connection</button>
           </div>
+          {modalSession ? <p className="remote-hosting-controls__note">Export changes before this temporary session ends. Closing a window or removing the connection does not stop billing.</p> : null}
           {targetPage !== "library" ? <div className="remote-hosting-controls__handoff">
             <p>{brainId ? "Unload this brain first. A private copy goes to the server; the original stays on this device." : "Continue setup in the server workspace. This local setup will not be submitted."}</p>
             <button type="button" className="button button--primary" disabled={locked || !selected.hasCredential} onClick={() => void run("handoff", async current => {

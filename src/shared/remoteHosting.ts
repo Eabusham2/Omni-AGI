@@ -36,7 +36,16 @@ export interface RemoteHostOpenRequest {
   /** Explicit private-copy handoff. The original is retained and must be unloaded. */
   copyLocalBrainId?: string;
 }
+export const MODAL_GPUS = ["L4", "A10", "L40S", "A100-40GB", "A100-80GB", "H100", "H200", "B200"] as const;
+export const MODAL_RAM_GIB = [8, 16, 32, 64, 128] as const;
+export const MODAL_MINUTES = [15, 30, 60, 120, 240, 480, 720, 1440] as const;
+export interface ModalHostRequest { gpu: string; ram: number; minutes: number }
+export function isModalTunnel(endpoint: string): boolean {
+  return /^https:\/\/(?:[a-z0-9-]+\.)+modal\.host$/i.test(endpoint);
+}
 export interface RemoteHostingApi {
+  startModal?(request: ModalHostRequest): Promise<RemoteHostProfile | null>;
+  stopModal?(id: string, revision: number): Promise<boolean>;
   context(): Promise<RemoteHostingContext>;
   list(): Promise<RemoteHostProfile[]>;
   save(request: RemoteHostSaveRequest): Promise<RemoteHostProfile>;
