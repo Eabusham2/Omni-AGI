@@ -876,6 +876,7 @@ export const DEFAULT_TOOL_PERMISSIONS: ToolPermissionRecord[] = [
   "task.attachments",
   "maps.search",
   "maps.display",
+  "rag",
   "web.search",
   "web.fetch",
   "browser.automation",
@@ -888,7 +889,7 @@ export const DEFAULT_TOOL_PERMISSIONS: ToolPermissionRecord[] = [
   "source.self-modify"
 ].map((toolId) => ({
   toolId,
-  label: toolId === "studio.voice-transcript" ? "Save voice transcript" : toolId === "studio.configure" ? "Omni interface settings" : toolId === "brain.weights" ? "Weight editing" : toolId === "integration.calendar" ? "Calendars" : toolId === "utility.calculate" ? "Calculator" : toolId === "utility.convert" ? "Unit & time conversions" : toolId === "system.time" ? "Date & time" : toolId === "studio.schedule" ? "Reminders & timers" : toolId === "studio.tools" ? "Tool maker" : toolId === "studio.stopwatch" ? "Stopwatch & laps" : toolId === "system.location" ? "Location / GPS" : toolId === "user.info" ? "About you" : toolId === "user.vault" ? "Linked Obsidian vault" : toolId === "system.elevation" ? "Administrator access" : toolId === "adobe.document" ? "Adobe PDF documents" : toolId === "adobe.creative-cloud" ? "Adobe Creative Cloud" : toolId
+label: toolId === "rag" ? "RAG" : toolId === "studio.voice-transcript" ? "Save voice transcript" : toolId === "studio.configure" ? "Omni interface settings" : toolId === "brain.weights" ? "Weight editing" : toolId === "integration.calendar" ? "Calendars" : toolId === "utility.calculate" ? "Calculator" : toolId === "utility.convert" ? "Unit & time conversions" : toolId === "system.time" ? "Date & time" : toolId === "studio.schedule" ? "Reminders & timers" : toolId === "studio.tools" ? "Tool maker" : toolId === "studio.stopwatch" ? "Stopwatch & laps" : toolId === "system.location" ? "Location / GPS" : toolId === "user.info" ? "About you" : toolId === "user.vault" ? "Linked Obsidian vault" : toolId === "system.elevation" ? "Administrator access" : toolId === "adobe.document" ? "Adobe PDF documents" : toolId === "adobe.creative-cloud" ? "Adobe Creative Cloud" : toolId
     .split(".")
     .map((part) => `${part.slice(0, 1).toUpperCase()}${part.slice(1)}`)
     .join(" "),

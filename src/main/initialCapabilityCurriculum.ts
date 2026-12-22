@@ -16,6 +16,7 @@ import { declaredAssemblyCapabilityPack } from "./assemblyCapabilityPack";
 import { declaredEnvironmentCapabilityPack } from "./environmentCapabilityPack";
 import { declaredClipboardCapabilityPack } from "./clipboardCapabilityPack";
 import { declaredWebImageCapabilityPack } from "./webImageCapabilityPack";
+import { declaredRagCapabilityPack } from "./ragCapabilityPack";
 import { declaredFileCapabilityPack } from "./fileCapabilityPack";
 import { declaredTeacherStatsCapabilityPack } from "./teacherStatsCapabilityPack";
 import { declaredLocalTeacherCapabilityPack } from "./localTeacherCapabilityPack";
@@ -37,7 +38,7 @@ const factories: readonly (() => DeclaredCapabilityPack)[] = Object.freeze([
   declaredUserProfileCapabilityPack, declaredLocationCapabilityPack, declaredCalendarCapabilityPack,
   declaredUtilityCapabilityPack, declaredAutomationCapabilityPack, declaredMapCapabilityPack,
   declaredMapBasemapCapabilityPack, declaredAssemblyCapabilityPack, declaredEnvironmentCapabilityPack,
-  declaredClipboardCapabilityPack, declaredWebImageCapabilityPack, declaredFileCapabilityPack,
+  declaredClipboardCapabilityPack, declaredWebImageCapabilityPack, declaredRagCapabilityPack, declaredFileCapabilityPack,
   declaredTeacherStatsCapabilityPack, declaredLocalTeacherCapabilityPack, declaredProcessMemoryCapabilityPack,
   declaredHtmlArtifactCapabilityPack, declaredAdobeCapabilityPack, declaredLinkedVaultCapabilityPack, declaredStudioSettingsCapabilityPack,
   declaredBestWorkCapabilityPack, declaredVoiceTranscriptCapabilityPack,

@@ -197,6 +197,17 @@ not undo completed actions, and Resume continues the same accepted reply.
 
 ### Ask with sources (RAG)
 
+The brain can look up references on its own when it needs evidence. In its tool
+permissions, set **RAG** to **Ask** to review each request, **Auto** to let it
+retrieve without prompting, or **Off** to disable model-initiated retrieval.
+For automatic online lookups, also allow **Web fetch** for pages and **Web search**
+for search results. A disabled web permission cannot be bypassed through RAG.
+
+The model can search only the dedicated RAG folder through this tool, not arbitrary
+paths. The folder belongs to the app on the computer running the brain. For a hosted
+brain that's the server, not your desktop. The manual button below always searches
+your desktop's folder and lets you decide which excerpts to share.
+
 Type a question and choose **RAG**. Search with the question or enter separate keywords.
 
 - **Folder → Open RAG folder** opens this desktop app’s shared reference folder.

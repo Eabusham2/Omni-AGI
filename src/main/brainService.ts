@@ -103,6 +103,7 @@ import { getHeapStatistics } from "node:v8";
 import { DatabaseSync } from "node:sqlite";
 import toolCatalog from "../../tools/catalog.json";
 import { catalogActionInputs } from "./catalogActionInputs";
+import { ragWebPermission } from "../shared/rag";
 import { describeRegisteredTools, registeredActionTitles, registeredToolIcon, registeredActionIcons } from "./toolDescriptions";
 import { triggerScheduleActionSchemas } from "../shared/triggerToolSchemas";
 import { MODEL_TOOL_ACTIONS, modelToolActionSchemas } from "../shared/modelToolAuthoring";
@@ -387,6 +388,7 @@ const TOOL_ACTIONS: Readonly<Record<string, readonly string[]>> = {
   "code.assembly": ["inspect", "compile", "run"],
   "web.fetch": ["fetch", "inspect-image"],
   "web.search": ["search"],
+  rag: declaredCatalogActions("rag"),
   "browser.automation": ["task"],
   "device.input": ["move-pointer", "click", "scroll", "key-press", "text"],
   "device.observe": ["configure", "snapshot"],
@@ -509,11 +511,21 @@ function enabledToolSchemas(
   inputSchema?: Record<string, unknown>;
   actionInputSchemas?: Record<string, Record<string, unknown>>;
 }> {
-  const permissionBearing = effectiveToolPermissions(brain.toolPermissions)
-    .filter((permission) => permission.level !== "off" && permission.toolId !== "studio.ui")
+  const enabled = effectiveToolPermissions(brain.toolPermissions)
+    .filter((permission) => permission.level !== "off" && permission.toolId !== "studio.ui");
+  const permissionBearing = enabled
     .flatMap((permission) => {
       const external = externalSchemas.get(permission.toolId);
       const actions = TOOL_ACTIONS[permission.toolId] ?? external?.actions;
+      if (permission.toolId === "rag" && actions) {
+        const available = actions.filter(action => {
+          const required = ragWebPermission(action);
+          return !required || enabled.some(row => row.toolId === required);
+        });
+        const schemas = CATALOG_ACTION_INPUT_SCHEMAS.get("rag")!;
+        return [{ id: "rag", actions: available, grant: permission.level,
+          actionInputSchemas: Object.fromEntries(available.map(action => [action, schemas[action]!])) }];
+      }
       return actions
         ? [
             {

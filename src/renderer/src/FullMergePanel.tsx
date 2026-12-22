@@ -12,7 +12,7 @@ import { useWorkspaceDomIds } from "./WorkspaceDomScope";
 
 const TOOLS = [
   ["system.files", "System files"], ["system.shell", "System shell"], ["code.execute", "Code runner"],
-  ["web.search", "Web search"], ["web.fetch", "Web fetch"], ["browser.automation", "Browser automation"],
+  ["rag", "RAG"], ["web.search", "Web search"], ["web.fetch", "Web fetch"], ["browser.automation", "Browser automation"],
   ["device.input", "Device input"], ["modality.imagine", "Imagination"], ["brain.history", "Conversation history"],
   ["agent.fork", "Subagent fork"], ["source.self-modify", "Source evolution"]
 ] as const;

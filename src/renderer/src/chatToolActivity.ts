@@ -87,6 +87,11 @@ export function chatToolActivityStateLabel(event: ActionEvent): string | undefin
 
 const WORDS: Record<string, Record<string, ActivityWords>> = {
   "brain.history": { read: ["Read chat", "Reading chat", "Read chat"], search: ["Search chat", "Searching chat", "Searched chat"] },
+  rag: {
+    folder: ["Search the RAG folder", "Searching the RAG folder", "Searched the RAG folder"],
+    page: ["Read a webpage for references", "Reading a webpage for references", "Read a webpage for references"],
+    search: ["Search the web for references", "Searching the web for references", "Searched the web for references"]
+  },
   "web.search": { search: ["Search the web", "Searching the web", "Searched the web"] },
   "web.fetch": { fetch: ["Read webpage", "Reading webpage", "Read webpage"],
     "inspect-image": ["Inspect web image", "Inspecting web image", "Inspected web image"] },
@@ -184,6 +189,7 @@ export function chatToolActivityIcon(event: ActionEvent, description?: ChatToolD
   if (FILE_TOOLS.has(id) || id === "user.vault" || id === "task.attachments") return action === "write" ? "pencil" : action === "search" ? "search" : "file";
   if (CLOCK_TOOLS.has(id) || id === "integration.calendar") return "clock";
   if (id === "brain.history") return action === "search" ? "search" : "chat";
+  if (id === "rag") return action === "page" ? "eye" : "search";
   if (id === "web.search" || id.startsWith("maps.")) return "search";
   if (id === "web.fetch" || id.startsWith("browser.")) return "eye";
   if (id === "agent.fork" || event.action.kind === "agent") return "agents";
@@ -266,6 +272,7 @@ export function chatToolActivity(event: ActionEvent, description?: ChatToolDescr
   }
   const operations = Object.hasOwn(WORDS, id) ? WORDS[id] : undefined;
   const words = operations && Object.hasOwn(operations, operation) ? operations[operation] : undefined;
+  if (words && id === "rag" && operation === "page") return { title: verb(...words), detail: text(args.url) };
   if (words) return { title: verb(...words), detail: text(output?.query ?? args.query ?? args.url ?? record(args.event)?.title ?? args.path) };
   if (action.kind !== "tool") return { title: chatActionTitle(action) };
   const described = description?.id === id ? description : undefined;
@@ -348,6 +355,7 @@ export function toolResultLabel(event: ActionEvent): string | undefined {
     return "Unlearning check";
   const output = completedToolOutput(event);
   if (!output) return undefined;
+  if (event.action.toolId === "rag" && Array.isArray(output.hits)) return "RAG references";
   if (FILE_TOOLS.has(event.action.toolId ?? "")) {
     if (output.format === "omni-file-page" && output.encoding === "utf8" && typeof output.content === "string") return "Read content";
     if (output.format === "omni-file-search-page" && Array.isArray(output.matches)) return event.action.action === "list" ? "Folder entries" : "Search results";
@@ -382,6 +390,14 @@ export function toolTextResult(event: ActionEvent): { label: string; content: st
   }
   const output = completedToolOutput(event);
   if (!output) return undefined;
+  if (event.action.toolId === "rag" && Array.isArray(output.hits)) {
+    const content = output.hits.slice(0, 16).map((item, index) => {
+      const hit = record(item), source = text(hit?.source, 1024), excerpt = text(hit?.text, 1024);
+      return source && excerpt ? `[${index + 1}] ${source}\n${excerpt}` : undefined;
+    }).filter(Boolean).join("\n\n");
+    return { label: "RAG references", content: content || "No matching passages.",
+      note: typeof output.skipped === "number" && output.skipped > 0 ? "Some files were skipped or the scan limit was reached." : undefined };
+  }
   if (FILE_TOOLS.has(event.action.toolId ?? "") && output.format === "omni-file-page" && output.encoding === "utf8" && typeof output.content === "string" &&
       Number.isSafeInteger(output.offset) && Number(output.offset) >= 0 && Number.isSafeInteger(output.bytes) && Number(output.bytes) >= 0) {
     const content = output.content.slice(0, PREVIEW_LIMIT);

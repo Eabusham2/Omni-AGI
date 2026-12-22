@@ -60,6 +60,10 @@ function publicUrl(value: unknown): string {
   } catch { return ""; }
 }
 
+export function ragWebPermission(action: string) {
+  return action === "page" ? "web.fetch" : action === "search" ? "web.search" : undefined;
+}
+
 export function ragRequest(brainId: string, query: string, page?: string): ToolInvocation {
   if (page === undefined) return { brainId, toolId: "web.search", action: "search", arguments: { query, limit: 8 } };
   const url = publicUrl(page);

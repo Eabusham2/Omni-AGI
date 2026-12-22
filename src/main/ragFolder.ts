@@ -44,7 +44,8 @@ async function readText(path: string, expected: BigIntStats): Promise<string | u
 }
 
 /** Read on demand so edits and removals take effect on the next query. */
-export async function searchRagFolder(deviceDataRoot: string, query: string): Promise<{ hits: RagHit[]; skipped: number }> {
+export async function searchRagFolder(deviceDataRoot: string, query: string, signal?: AbortSignal): Promise<{ hits: RagHit[]; skipped: number }> {
+  signal?.throwIfAborted();
   if (typeof query !== "string" || !query.trim()) throw new Error("Enter a question to search the RAG folder.");
   const root = await ensureRagFolder(deviceDataRoot);
   const docs: Array<{ source: string; text: string }> = [];
@@ -54,6 +55,7 @@ export async function searchRagFolder(deviceDataRoot: string, query: string): Pr
       skipped++; return true;
     }
     for await (const entry of await opendir(directory)) {
+      signal?.throwIfAborted();
       if (++entries > 2048 || files >= 256 || bytes >= MAX_BYTES) { skipped++; return false; }
       if (entry.name.startsWith(".") || /[\\\x00-\x1f\x7f]/.test(entry.name) || entry.isSymbolicLink()) { skipped++; continue; }
       const path = join(directory, entry.name);
@@ -72,11 +74,12 @@ export async function searchRagFolder(deviceDataRoot: string, query: string): Pr
         const text = await readText(path, info);
         if (text) docs.push({ source: relative(root, path).split(sep).join("/"), text });
         else skipped++;
-      } catch { skipped++; }
+      } catch { signal?.throwIfAborted(); skipped++; }
     }
     return true;
   }
   try { await visit(root, 0); }
-  catch { throw new Error("The RAG folder could not be read."); }
+  catch { signal?.throwIfAborted(); throw new Error("The RAG folder could not be read."); }
+  signal?.throwIfAborted();
   return { hits: rankRag(query, docs), skipped };
 }

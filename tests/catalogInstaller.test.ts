@@ -36,6 +36,7 @@ describe("declarative catalog installers", () => {
     expect(plastic.config).not.toHaveProperty("initialNeuronBudget");
     expect(plastic.config).not.toHaveProperty("growthPolicy");
     expect(plastic.modalities).toEqual([]);
+    expect(plastic.toolPermissions.find(entry => entry.toolId === "rag")?.level).toBe("off");
   });
 
   it("rejects executable hooks, legacy origins, Starter URLs, and oversized JSON", () => {

@@ -145,6 +145,7 @@ _SELECTED_HOST_RESULT_ROUTES = {
     "system.shell": frozenset({"run", "capabilities"}),
     "web.search": frozenset({"search"}),
     "web.fetch": frozenset({"fetch"}),
+    "rag": frozenset({"folder", "page", "search"}),
     "task.attachments": frozenset({"list", "read", "inspect"}),
     "utility.calculate": frozenset({"evaluate"}),
     "system.time": frozenset({"now"}),

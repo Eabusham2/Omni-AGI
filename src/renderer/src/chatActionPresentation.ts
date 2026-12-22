@@ -72,6 +72,7 @@ export function chatActionTitle(action: StructuredAction): string {
   }
   if (action.kind === "tool") {
     if (action.toolId === "brain.history") return "Conversation history";
+    if (action.toolId === "rag") return action.action === "folder" ? "RAG folder search" : action.action === "page" ? "RAG webpage lookup" : "RAG web search";
     if (action.toolId?.startsWith("web.")) return "Web access";
     if (
       action.toolId === "system.files" ||

@@ -113,6 +113,7 @@ function allToolPermissions(level: ToolPermissionLevel): BuildRecipe["toolPermis
     "system.files",
     "system.shell",
     "code.execute",
+    "rag",
     "web.search",
     "web.fetch",
     "browser.automation",

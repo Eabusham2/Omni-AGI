@@ -108,6 +108,7 @@ import { TaskAttachmentStore } from "./taskAttachmentStore";
 import { WebImageService } from "./webImageService";
 import { webImagePermissionRevision } from "./webImageReferences";
 import { declaredWebImageCapabilityPack } from "./webImageCapabilityPack";
+import { declaredRagCapabilityPack } from "./ragCapabilityPack";
 import { FileToolService } from "./fileToolService";
 import { declaredFileCapabilityPack } from "./fileCapabilityPack";
 import { declaredWeightSpaceCapabilityPack, weightLessonFormat } from "./weightSpaceCapabilityPack";
@@ -1573,6 +1574,7 @@ async function bootstrap(): Promise<void> {
     toolPreferences,
     plugins
   );
+  tools.setRagDeviceRoot(deviceDataRoot);
   const closeAgent = async (brainId: string): Promise<void> => {
     const state = await service.unloadInstance(brainId);
     if (state.brainId !== brainId || state.learnedRuntimeResident || !["unloaded", "suspended"].includes(state.phase))
@@ -1827,6 +1829,7 @@ async function bootstrap(): Promise<void> {
     await service.ensureToolPermission(brain.id, "integration.calendar", "ask");
     await service.ensureToolPermission(brain.id, "studio.configure", "ask", undefined, "Omni interface settings");
     await service.ensureToolPermission(brain.id, "utility.calculate", "ask");
+    await service.ensureToolPermission(brain.id, "rag", "ask", undefined, "RAG");
     await service.ensureToolPermission(brain.id, "utility.convert", "ask");
     await service.ensureToolPermission(brain.id, "system.location", "ask");
     await service.ensureToolPermission(brain.id, "maps.search", "ask");
@@ -2526,6 +2529,7 @@ async function bootstrap(): Promise<void> {
       const clipboardTeaching = await service.teachSupplementaryCapabilities(brainId, declaredClipboardCapabilityPack(), signal);
       const artifactTeaching = await service.teachSupplementaryCapabilities(brainId, declaredHtmlArtifactCapabilityPack(), signal);
       await service.teachSupplementaryCapabilities(brainId, declaredWebImageCapabilityPack(), signal);
+      await service.teachSupplementaryCapabilities(brainId, declaredRagCapabilityPack(), signal);
       await service.teachSupplementaryCapabilities(brainId, declaredFileCapabilityPack(), signal);
       const format = (await repository.get(brainId, false)).config.nativeArchitecture?.formatVersion;
       await service.teachSupplementaryCapabilities(brainId, declaredWeightSpaceCapabilityPack(weightLessonFormat(format)), signal);

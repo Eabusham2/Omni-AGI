@@ -16239,6 +16239,19 @@ class AdaptiveBrain:
                 arguments.setdefault("url", urls[0])
             if "url" not in arguments:
                 return None
+        elif tool_id == "rag":
+            # Only the search route sends the query to a provider. Never
+            # copy a whole chat or quoted reference into a web query.
+            if action == "page" and len(urls) == 1:
+                arguments.setdefault("url", urls[0])
+            if "query" not in arguments and json_match is None:
+                if action == "search":
+                    match = re.fullmatch(r"(?:please +)?(?:search|research|look +up|find) +(?:the +)?(?:web|internet|online) +(?:(?:for|about|on) +)?([^\r\n]+)", text.strip(), re.I)
+                    if match is None:
+                        return None
+                    arguments["query"] = match.group(1).strip()
+                else:
+                    arguments["query"] = (text.replace(urls[0], " ") if len(urls) == 1 else text).strip()
         elif tool_id in {"web.search", "brain.history"} and action == "search":
             match = re.search(r"\b(?:search|research|look\s+up|find)\b(?:\s+(?:the\s+)?(?:web|internet|online))?(?:\s+(?:for|about|on))?\s+(?P<query>.+)", text, re.I | re.S)
             if match is not None:
@@ -16442,6 +16455,14 @@ class AdaptiveBrain:
             return False
         if not set(str(value) for value in required).issubset(arguments):
             return False
+        if tool_id == "rag":
+            query = arguments.get("query")
+            if not isinstance(query, str) or not query.strip() or len(query) > 4000 or "\x00" in query:
+                return False
+            if action == "page":
+                url = arguments.get("url")
+                if not isinstance(url, str) or AdaptiveBrain._explicit_https_urls(url) != [url]:
+                    return False
         if tool_id == "source.self-modify" and action in {"native-status", "native-stop"}:
             job_id = arguments.get("jobId")
             if (set(arguments) != {"jobId"} or not isinstance(job_id, str)
@@ -16658,7 +16679,7 @@ class AdaptiveBrain:
                         ("task.attachments", "inspect"), ("web.fetch", "inspect-image")))
                 tool_arguments = (
                     dict(selected_tool["arguments"])
-                    if exact_mini_media or selected_tool["toolId"].startswith("mcp.") or selected_tool["toolId"] in {"brain.weights", "source.self-modify"}
+                    if exact_mini_media or selected_tool["toolId"].startswith("mcp.") or selected_tool["toolId"] in {"brain.weights", "source.self-modify", "rag"}
                     else {**base_arguments, **selected_tool["arguments"]}
                 )
                 actions.append(

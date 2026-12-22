@@ -176,6 +176,7 @@ You can ask for these actions directly in chat. Their availability depends on th
 | Terminal and code | `system.shell`, `code.execute` | Permitted host commands and code |
 | Managed environments | `runtime.sandbox`, `runtime.vm` | Create, load and run supported sandboxes/VMs |
 | Web | `web.search`, `web.fetch` | Search, fetch and inspect selected web images |
+| RAG | `rag` | Retrieve ranked passages using `folder` (host RAG folder), `page` (also requires Web fetch) or `search` (also requires Web search). All take a query; only page takes a URL. |
 | Specific learning | `data.learn` | Learn from a source and goal |
 | Fact checking | `data.fact-check` | Investigate selected claims from chat |
 | Resource changes and merging | `studio.resources`, `studio.merge` | Review allocation changes or prepare a merge through chat |

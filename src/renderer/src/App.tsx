@@ -542,6 +542,7 @@ const buildToolProtocolIds: Record<string, string[]> = {
   files: ["system.files"],
   shell: ["system.shell"],
   code: ["code.execute"],
+  rag: ["rag"],
   web: ["web.fetch", "web.search", "adobe.document", "adobe.creative-cloud"],
   browser: ["browser.automation"],
   device: ["device.input"],
@@ -561,6 +562,7 @@ const standardBuildAccess: Record<string, PermissionLevel> = {
   files: "ask",
   shell: "ask",
   code: "ask",
+  rag: "ask",
   web: "ask",
   browser: "ask",
   device: "ask",
@@ -2629,7 +2631,7 @@ function SimpleBuildWizard({
             }))
           }
           label="System access"
-          description="Allow visible, cancellable use of files, code, web, connected apps, browser, device input, imagination, agents, and evolution. Risky actions ask first."
+          description="Allow visible, cancellable use of files, code, RAG, web, connected apps, browser, device input, imagination, agents, and evolution. Risky actions ask first."
         />
         <Toggle
           checked={fullAuthorityEnabled}
@@ -8794,6 +8796,7 @@ const protocolMeta: Record<string, { label: string; icon: IconName; action: stri
   "system.shell": { label: "System shell", icon: "terminal", action: "run", args: { command: nativeToolExamples.shellCommand, cwd: nativeToolExamples.directory } },
   "code.execute": { label: "Code runner", icon: "code", action: "run", args: { language: "python", entryPath: nativeToolExamples.pythonEntryPath, arguments: [] } },
   "web.fetch": { label: "Web fetch", icon: "download", action: "fetch", args: { url: "https://example.com", maxBytes: 1000000 } },
+  rag: { label: "RAG", icon: "search", action: "folder", args: { query: "project notes" } },
   "web.search": { label: "Web search", icon: "search", action: "search", args: { query: "neuromorphic computing", limit: 5 } },
   "adobe.document": { label: "Adobe PDF documents", icon: "file", action: "connections", args: {} },
   "adobe.creative-cloud": { label: "Creative Cloud Libraries", icon: "image", action: "accounts", args: {} },
@@ -9309,7 +9312,7 @@ export function ToolsWorkspace({
                   <button className="permission-row__identity" disabled={running} onClick={() => chooseTool(permission.toolId)}
                     title={isElevation ? "Inspect this computer's administrator-access support" : undefined}>
                     <span><ToolGlyph declaredIcon={toolDescriptions.find(value => value.id === permission.toolId)?.icon} fallback={meta.icon} size={17} /></span>
-                    <span><strong>{permissionToolLabel(permission.toolId, meta.label)}</strong><small>{isElevation ? "Always skips extra app approval only; OS consent still applies." : permission.toolId}</small></span>
+                    <span><strong>{permissionToolLabel(permission.toolId, meta.label)}</strong><small>{isElevation ? "Always skips extra app approval only; OS consent still applies." : permission.toolId === "rag" ? "Find relevant passages in your folder or online" : permission.toolId}</small></span>
                   </button>
                   <div className="segmented segmented--permissions" role="group"
                     aria-label={`${permissionToolLabel(permission.toolId, meta.label)} permission`}>
@@ -9339,6 +9342,7 @@ export function ToolsWorkspace({
               ? selectedDescription.actionIcons[action] : selectedDescription?.icon} fallback={selectedMeta.icon} size={18} /></span>
             <div><small>TEST PROTOCOL</small><strong>{permissionToolLabel(selectedTool, selectedMeta.label)}</strong></div>
           </div>
+          {selectedTool === "rag" ? <p>The brain can search the RAG folder on the device or server where it runs. Reading an HTTPS page also requires Web fetch. Searching online also requires Web search.</p> : null}
           <ToolActionPicker description={selectedDescription} action={action} disabled={running}
             onChange={value => { setAction(value); setApprovalToken(""); setExecutionReview(undefined); }} />
           <label>

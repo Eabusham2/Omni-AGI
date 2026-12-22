@@ -44,6 +44,13 @@ export function catalogActionInputs() {
       )
     ])
   );
+  const rag = CATALOG_ACTION_INPUT_SCHEMAS.get("rag")!;
+  Object.assign(rag.folder!, { title: "Search the RAG folder",
+    description: "When personal or project references would help, search the dedicated folder on this host by keywords. No file paths or web requests." });
+  Object.assign(rag.page!, { title: "Find passages on a page",
+    description: "Fetch a specific public HTTPS URL with web.fetch and rank its passages locally against query. Cite the returned URL." });
+  Object.assign(rag.search!, { title: "Find web sources",
+    description: "Use web.search for current or unfamiliar facts. Send only public keywords. Results are snippets; use page separately to check a source." });
   const evolutionInput = CATALOG_ACTION_INPUT_SCHEMAS.get("source.self-modify")?.propose;
   if (evolutionInput) {
     const properties = evolutionInput.properties as Record<string, Record<string, unknown>>;
