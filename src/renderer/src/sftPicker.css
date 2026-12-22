@@ -19,7 +19,7 @@
   display: grid; gap: 6px; align-content: start; min-width: 0; padding: 13px; text-align: left;
   border: 1px solid var(--border); border-radius: 10px; background: var(--panel); color: var(--text); font: inherit;
 }
-.sft-dialog__catalog button:hover:not(:disabled), .sft-dialog__order > li.is-target {
+.sft-dialog__catalog button:hover:not(:disabled) {
   border-color: var(--accent); background: var(--accent-soft);
 }
 .sft-dialog__catalog strong { display: flex; gap: 6px; align-items: center; }
@@ -32,14 +32,8 @@
   display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 8px;
   border: 1px solid var(--border); border-radius: 10px; padding: 8px 10px; background: var(--panel);
 }
-.sft-dialog__order > li.is-dragging { opacity: .65; }
 .sft-dialog__order > li > div { display: flex; gap: 5px; flex-wrap: wrap; }
 .sft-dialog__order .button { min-height: 34px; padding: 6px 10px; }
-.sft-dialog__handle {
-  display: grid; place-items: center; min-width: 36px; min-height: 40px; touch-action: none;
-  user-select: none; cursor: grab; color: var(--text-2); font-size: 24px;
-}
-.sft-dialog__handle:active { cursor: grabbing; }
 .sft-dialog__label { display: grid; gap: 2px; overflow-wrap: anywhere; }
 @media (max-width: 560px) {
   .sft-dialog :is(.onboarding-header, .onboarding-body, .sft-dialog__actions) { padding: 12px; }

@@ -7,6 +7,7 @@ import { LocalTeacherPanel } from "./LocalTeacherPanel";
 import { UniversalSourcePicker } from "./UniversalSourcePicker";
 import { InitialLearningMaterials } from "./InitialLearningMaterials";
 import { SftPicker } from "./SftPicker";
+import { DatasetOrder, moveDataset } from "./DatasetOrder";
 import { sftLearnRequest } from "./sftDraft";
 import type { StarterMaterialsApi } from "../../shared/starterMaterials";
 import type { LocalTeacherApi } from "../../shared/localTeacher";
@@ -29,6 +30,13 @@ interface Props {
 export function LearningWorkspace(props: Props) { return <LearningWorkspaceInstance key={props.brainId} {...props} />; }
 const messageOf = (error: unknown): string => error instanceof Error ? error.message : "The operation could not finish.";
 
+type DatasetRow = DatasetManifest | BuildResourceSelection;
+function datasetName(row: DatasetRow) {
+  if ("label" in row) return row.label;
+  const names = row.roots.slice(0, 3).map(root => root.split(/[\\/]/).filter(Boolean).at(-1) ?? root);
+  return names.join(", ") + (row.roots.length > 3 ? ` · ${row.roots.length - 3} more` : "");
+}
+
 function LearningWorkspaceInstance({ brainId, api, questions, data, starterMaterials, localTeacher, embedded = false,
   runtimeStatus, renderImprovement }: Props) {
   const heading = useId();
@@ -38,8 +46,10 @@ function LearningWorkspaceInstance({ brainId, api, questions, data, starterMater
   const [text, setText] = useState("");
   const [urls, setUrls] = useState("");
   const [instructions, setInstructions] = useState("");
-  const [manifests, setManifests] = useState<DatasetManifest[]>([]);
-  const [materials, setMaterials] = useState<BuildResourceSelection[]>([]);
+  const [datasets, setDatasets] = useState<DatasetRow[]>([]);
+  const materials = datasets.filter((row): row is BuildResourceSelection => "kind" in row);
+  const addDatasets = (added: DatasetRow[]) => setDatasets(current =>
+    [...current.filter(row => !added.some(next => next.id === row.id)), ...added]);
   const [materialsBusy, setMaterialsBusy] = useState(false);
   const [removingMaterials, setRemovingMaterials] = useState(0);
   const materialRemovals = useRef(new Set<string>());
@@ -125,7 +135,7 @@ function LearningWorkspaceInstance({ brainId, api, questions, data, starterMater
     previewStopId.current = undefined;
     let prepared = false, failed = false;
     const unsubscribe = data.onPreviewProgress(value => { if (alive.current && value.brainId === brainId && value.requestId === requestId) setPreview(value); });
-    try { const manifest = await data.preview({ brainId, selection, requestId, policy: "pretrain" }); prepared = Boolean(manifest); if (alive.current && manifest) setManifests(current => [...current.filter(value => value.id !== manifest.id), manifest]); }
+    try { const manifest = await data.preview({ brainId, selection, requestId, policy: "pretrain" }); prepared = Boolean(manifest); if (alive.current && manifest) addDatasets([manifest]); }
     catch (failure) { failed = true; if (alive.current) setError(messageOf(failure)); }
     finally {
       unsubscribe(); if (previewId.current === requestId) previewId.current = undefined;
@@ -143,14 +153,13 @@ function LearningWorkspaceInstance({ brainId, api, questions, data, starterMater
       const constraints = learningConstraints({ allowed, excluded, from, through, domainRules });
       const common = { brainId, instructions: instructions.trim(), constraints };
       const inputs: LearningInput[] = [ ...(text.trim() ? [{ kind: "text" as const, text }] : []),
-        ...manifests.map(manifest => ({ kind: "dataset" as const, manifestId: manifest.id })),
-        ...materials.map(material => ({ kind: "selection" as const, selectionId: material.id })),
+        ...datasets.map((row): LearningInput => "roots" in row
+          ? { kind: "dataset", manifestId: row.id } : { kind: "selection", selectionId: row.id }),
         ...sourceUrls.map(url => ({ kind: "web" as const, url, followLinks, followExternalLinks: externalLinks, respectRobots: robots })) ];
       if (!inputs.length) throw new Error("Add text, selected files or a source URL.");
       const payload = { ...common, inputs };
       const submittedText = text, submittedUrls = urls;
-      const submittedManifestIds = new Set(manifests.map(manifest => manifest.id));
-      const submittedMaterialIds = new Set(materials.map(material => material.id));
+      const submittedIds = new Set(datasets.map(row => row.id));
       const signature = JSON.stringify(payload);
       if (submission.current?.signature !== signature) submission.current = { signature, requestId: crypto.randomUUID() };
       const requestId = submission.current.requestId;
@@ -162,8 +171,7 @@ function LearningWorkspaceInstance({ brainId, api, questions, data, starterMater
         // edits and newly added sources belong to the next learning request.
         setText(current => current === submittedText ? "" : current);
         setUrls(current => current === submittedUrls ? "" : current);
-        setManifests(current => current.filter(manifest => !submittedManifestIds.has(manifest.id)));
-        setMaterials(current => current.filter(material => !submittedMaterialIds.has(material.id)));
+        setDatasets(current => current.filter(row => !submittedIds.has(row.id)));
         requestAnimationFrame(() => { if (alive.current) taskPanel.current?.scrollIntoView({ behavior: "smooth", block: "start" }); });
       }
     } catch (failure) { if (alive.current) setError(messageOf(failure)); }
@@ -189,7 +197,7 @@ function LearningWorkspaceInstance({ brainId, api, questions, data, starterMater
     try {
       if (!data?.discardBuildResource) throw new Error("Material removal requires the desktop app.");
       await data.discardBuildResource(selectionId);
-      if (alive.current) setMaterials(current => current.filter(value => value.id !== selectionId));
+      if (alive.current) setDatasets(current => current.filter(row => row.id !== selectionId));
     } catch (failure) { if (alive.current) setError(messageOf(failure)); }
     finally { materialRemovals.current.delete(selectionId); if (alive.current) setRemovingMaterials(value => value - 1); }
   };
@@ -212,7 +220,8 @@ function LearningWorkspaceInstance({ brainId, api, questions, data, starterMater
   };
   const percent = task ? learningSourcePercent(task) : undefined;
   const terminal = task && ["complete", "stopped", "failed"].includes(task.state);
-  const hasSources = Boolean(text.trim() || urls.trim() || manifests.length || materials.length);
+  const hasSources = Boolean(text.trim() || urls.trim() || datasets.length);
+  const orderLocked = busy || choosing || materialsBusy || removingMaterials > 0;
   const taskQuestionIds = [...new Set([...(task?.pendingQuestions ?? []),
     ...(workspace?.task.id === task?.id ? workspace?.claims.flatMap(claim => claim.questionId ? [claim.questionId] : []) ?? [] : [])])];
   return <section className={`learning-workspace${embedded ? " learning-workspace--embedded" : ""}`}
@@ -233,20 +242,30 @@ function LearningWorkspaceInstance({ brainId, api, questions, data, starterMater
             previewStopId.current = id;
             void data.cancelPreview(id).then(stopped => { if (alive.current && previewId.current === id) setNotice(stopped ? "Stopping source preparation…" : "No active source preparation was stopped."); }).catch(failure => { if (alive.current) setError(messageOf(failure)); });
           } }}>Stop preparation</button></> : null}
-      </div><ul className="learning-workspace__selected">{manifests.map(manifest => <li key={manifest.id}>
-        <span><strong>{manifest.roots.slice(0, 3).map(root => root.split(/[\\/]/).filter(Boolean).at(-1) ?? root).join(", ")}{manifest.roots.length > 3 ? ` · ${manifest.roots.length - 3} more` : ""}</strong>
-          <small>{manifest.discoveredFiles.toLocaleString()} files · {manifest.discoveredBytes.toLocaleString()} bytes</small>
-          <details><summary>Selected roots</summary><ul>{manifest.roots.map(root => <li key={root}>{root}</li>)}</ul></details>
-        </span>
-        <button className="button button--ghost" type="button" aria-label={`Remove selected source ${manifest.roots[0]?.split(/[\\/]/).filter(Boolean).at(-1) ?? "selection"}`} onClick={() => setManifests(current => current.filter(value => value.id !== manifest.id))}>Remove</button>
-      </li>)}</ul>
+      </div>
       {starterMaterials ? <details><summary>Starter learning materials</summary>
         <InitialLearningMaterials phase="learn" api={starterMaterials} resources={materials}
           disabled={busy || choosing || removingMaterials > 0} onBusyChange={setMaterialsBusy}
           discardResource={data?.discardBuildResource}
-          onAddResources={resources => setMaterials(current => [...current.filter(value => !resources.some(added => added.id === value.id)), ...resources])}
+          onAddResources={addDatasets}
           onRemoveResources={ids => { for (const id of ids) void removeMaterial(id); }} />
       </details> : null}
+      <DatasetOrder rows={datasets} label="Dataset training order" name={datasetName}
+        className="learning-workspace__selected" disabled={orderLocked}
+        onMove={(from, to) => setDatasets(current => moveDataset(current, from, to))}>
+        {(row, index) => <>
+          <span><strong>{index + 1}. {datasetName(row)}</strong>
+            {"roots" in row ? <>
+              <small>{row.discoveredFiles.toLocaleString()} files · {row.discoveredBytes.toLocaleString()} bytes</small>
+              <details><summary>Selected roots</summary><ul>{row.roots.map(root => <li key={root}>{root}</li>)}</ul></details>
+            </> : <small>Starter material · {row.starterMaterial?.tier}</small>}
+          </span>
+          <button className="button button--ghost" type="button" disabled={orderLocked}
+            aria-label={`Remove selected source ${datasetName(row)}`}
+            onClick={() => "roots" in row ? setDatasets(current => current.filter(item => item.id !== row.id))
+              : void removeMaterial(row.id)}>Remove</button>
+        </>}
+      </DatasetOrder>
       <label>Web sources · one URL per line<textarea rows={2} value={urls} onChange={event => setUrls(event.target.value)} /></label>
       <label>{renderImprovement ? "Instructions or improvement goal" : "Instructions · optional"}<textarea rows={2} value={instructions} onChange={event => setInstructions(event.target.value)} /></label>
       <details><summary>Web scope and dates</summary><div className="learning-workspace__fields">

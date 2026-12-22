@@ -3,6 +3,7 @@ import React, { isValidElement, type ReactElement, type ReactNode } from "react"
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { LearningWorkspace } from "../src/renderer/src/LearningWorkspace";
+import { DatasetOrder } from "../src/renderer/src/DatasetOrder";
 import { EvolutionWorkspace } from "../src/renderer/src/EvolutionWorkspace";
 import { buildConnectedMiniEvolutionStartRequest } from "../src/renderer/src/evolutionView";
 import { UniversalSourcePicker } from "../src/renderer/src/UniversalSourcePicker";
@@ -127,6 +128,35 @@ describe("one Training & Evolution surface", () => {
     expect((api as any).start).toHaveBeenCalledWith(expect.objectContaining({ brainId: "one",
       inputs: [{ kind: "selection", selectionId: resource.id }] }));
     expect(nodes(render()).find(node => node.type === InitialLearningMaterials)!.props.resources).toEqual([]);
+  });
+
+  it("submits a reordered mix of local datasets and starter sets in the displayed order", async () => {
+    vi.stubGlobal("requestAnimationFrame", () => 0);
+    const start = vi.fn(async () => ({ id: "job", brainId: "one", revision: 1 }));
+    const data = { preview: vi.fn(async () => ({ id: "local", roots: ["sample"], discoveredFiles: 1, discoveredBytes: 20 })),
+      cancelPreview: vi.fn(), onPreviewProgress: vi.fn(() => () => {}) };
+    const owner = { cursor: 0, values: new Map<number, unknown>() };
+    const render = () => {
+      owner.cursor = 0; bridge.current = owner;
+      try {
+        const outer = LearningWorkspace({ brainId: "one", api: { start } as never, data: data as never,
+          starterMaterials: {} as StarterMaterialsApi });
+        return nodes((outer.type as (props: typeof outer.props) => ReactNode)(outer.props));
+      } finally { bridge.current = undefined; }
+    };
+    render().find(node => node.type === UniversalSourcePicker)!.props.onSelect("files");
+    await Promise.resolve(); await Promise.resolve();
+    render().find(node => node.type === InitialLearningMaterials)!.props.onAddResources(
+      ["first", "second"].map(id => ({ id, label: id, itemCount: 1, kind: "files" })));
+    render().find(node => node.type === DatasetOrder)!.props.onMove(2, 0);
+    const tree = render();
+    expect(tree.find(node => node.type === DatasetOrder)!.props.rows.map((row: { id: string }) => row.id))
+      .toEqual(["second", "local", "first"]);
+    tree.find(node => node.type === "form")!.props.onSubmit({ preventDefault() {} });
+    expect(start).toHaveBeenCalledWith(expect.objectContaining({ inputs: [
+      { kind: "selection", selectionId: "second" }, { kind: "dataset", manifestId: "local" },
+      { kind: "selection", selectionId: "first" }
+    ] }));
   });
 
   it("preserves a selected material when scoped removal fails", async () => {

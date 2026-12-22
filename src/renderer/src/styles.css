@@ -1147,7 +1147,7 @@
   margin-top: 12px;
 }
 
-.build-resource-list > div {
+.build-resource-list > div, .build-resource-order > li {
   display: grid;
   grid-template-columns: 32px minmax(0, 1fr) auto;
   align-items: center;
@@ -1159,7 +1159,9 @@
   border-radius: 8px;
 }
 
-.build-resource-list > div > span:first-child {
+.build-resource-order > li { grid-template-columns: 32px 30px minmax(0, 1fr) auto; }
+
+.build-resource-order > li > span:first-of-type {
   display: grid;
   width: 30px;
   height: 30px;
@@ -1169,9 +1171,15 @@
   place-items: center;
 }
 
-.build-resource-list > div > span:nth-child(2) {
+.build-resource-order > li > span:nth-of-type(2) {
   display: grid;
+  overflow-wrap: anywhere;
   gap: 2px;
+}
+
+@media (max-width: 560px) {
+  .build-resource-order > li { grid-template-columns: 32px minmax(0, 1fr) auto; gap: 6px; }
+  .build-resource-order > li > span:first-of-type { display: none; }
 }
 
 .build-resource-list strong {
@@ -12577,6 +12585,7 @@ textarea:focus-visible,
 .initial-source-card,
 .build-resource-url,
 .build-resource-list > div,
+.build-resource-order > li,
 .chat-action-card,
 .new-brain-card,
 .tip-card,

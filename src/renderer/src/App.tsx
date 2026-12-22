@@ -142,6 +142,7 @@ import { FirstBrainGuide } from "./FirstBrainGuide";
 import { shouldOfferFirstBrainGuide, finishFirstBrainGuide } from "./firstBrainGuideState";
 import { InitialLearningMaterials } from "./InitialLearningMaterials";
 import { SftPicker } from "./SftPicker";
+import { DatasetOrder, moveDataset } from "./DatasetOrder";
 import { clearSftBuildSelection } from "./sftDraft";
 import { detachBuildSource } from "./buildSourceRemoval";
 import "./universalSourcePicker.css";
@@ -2553,9 +2554,12 @@ function SimpleBuildWizard({
         demo={!window.omni}
         onBusyChange={setStarterMaterialsBusy}
       />
-      <div className="build-resource-list" aria-label="Initial learning resources">
-        {extras.initialResources.map((resource) => (
-          <div key={resource.id}>
+      <div className="build-resource-list">
+        <DatasetOrder rows={extras.initialResources} label="Initial learning resources" className="build-resource-order"
+          name={resource => resource.label} disabled={building || sourceOperationsBusy}
+          onMove={(from, to) => setExtras(current => ({ ...current,
+            initialResources: moveDataset(current.initialResources, from, to) }))}>
+          {(resource, index) => <>
             <span>
               <Icon
                 name={
@@ -2569,7 +2573,7 @@ function SimpleBuildWizard({
               />
             </span>
             <span>
-              <strong>{resource.label}</strong>
+              <strong>{index + 1}. {resource.label}</strong>
               <small>
                 {resource.kind === "web"
                   ? "Continuous web crawl"
@@ -2587,8 +2591,8 @@ function SimpleBuildWizard({
             >
               <Icon name="close" size={13} /> Remove
             </button>
-          </div>
-        ))}
+          </>}
+        </DatasetOrder>
         {resourceRestoreError ? (
           <div className="builder-note builder-note--warning" role="alert">
             <Icon name="warning" size={16} />

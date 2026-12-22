@@ -4,6 +4,7 @@ import type { BuildResourceSelection, OmniApi } from "../../shared/types";
 import { beginSftDraft, editSftDraft, finishSftDraft, hasSftSample } from "./sftDraft";
 import { starterMaterialSize } from "./InitialLearningMaterials";
 import { Icon } from "./icons";
+import { DatasetOrder } from "./DatasetOrder";
 import { conciseUiMessage } from "./uiPresentation";
 import "./onboarding.css";
 import "./sftPicker.css";
@@ -160,35 +161,9 @@ function SftOrder({ rows, disabled, onMove, onRemove }: {
   onMove(from: number, to: number): void;
   onRemove(index: number): void;
 }) {
-  const [drag, setDrag] = useState<{ pointer: number; from: number; to: number }>();
-  if (!rows.length) return null;
-  const target = (event: React.PointerEvent) => {
-    const hit = document.elementFromPoint(event.clientX, event.clientY)?.closest<HTMLElement>("[data-sft-index]");
-    return hit ? Number(hit.dataset.sftIndex) : -1;
-  };
-  return <ol className="sft-dialog__order" aria-label="SFT sets in training order">
-    {rows.map((row, index) => <li key={row.id} data-sft-index={index}
-      className={drag?.from === index ? "is-dragging" : drag?.to === index ? "is-target" : ""}>
-      <span className="sft-dialog__handle" aria-hidden="true"
-        onPointerDown={event => {
-          if (disabled || !event.isPrimary || event.button !== 0 || rows.length < 2) return;
-          event.currentTarget.setPointerCapture(event.pointerId);
-          setDrag({ pointer: event.pointerId, from: index, to: index });
-        }}
-        onPointerMove={event => {
-          if (drag?.pointer !== event.pointerId) return;
-          const to = target(event);
-          if (to !== drag.to) setDrag({ ...drag, to });
-        }}
-        onPointerUp={event => {
-          if (drag?.pointer !== event.pointerId) return;
-          setDrag(undefined);
-          const to = target(event);
-          if (!disabled && to >= 0 && to !== drag.from) onMove(drag.from, to);
-        }}
-        onPointerCancel={() => setDrag(undefined)} onLostPointerCapture={() => setDrag(undefined)}>
-        ⠿
-      </span>
+  return <DatasetOrder className="sft-dialog__order" label="SFT sets in training order"
+    rows={rows} name={row => row.label} disabled={disabled} onMove={onMove}>
+    {(row, index) => <>
       <span className="sft-dialog__label"><strong>{index + 1}. {row.label}</strong>
         {row.bytes !== undefined && <small>{starterMaterialSize(row.bytes)}</small>}
       </span>
@@ -200,6 +175,6 @@ function SftOrder({ rows, disabled, onMove, onRemove }: {
         <button type="button" className="button button--ghost" disabled={disabled}
           aria-label={`Remove ${row.label}`} onClick={() => onRemove(index)}>Remove</button>
       </div>
-    </li>)}
-  </ol>;
+    </>}
+  </DatasetOrder>;
 }
