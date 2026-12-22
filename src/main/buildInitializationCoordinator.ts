@@ -14,6 +14,7 @@ import {
   type InitialResourceReference
 } from "./buildInitializationPlan";
 import { BuildResourceSelectionStore } from "./buildResourceSelections";
+import { isSftSelectionId } from "./sftSelection";
 import { randomUUID } from "node:crypto";
 import { performance } from "node:perf_hooks";
 import { TrainingEventRecorder } from "./trainingEventRecorder";
@@ -377,6 +378,7 @@ export class BuildInitializationCoordinator {
       job = this.jobs.startCrawl({ ...task.request, resume: true });
     } else {
       const selection = await this.claimTask(brainId, task);
+      const policy = isSftSelectionId(selection.sourceId ?? selection.id) ? "encode" : "pretrain";
       if (selection.state === "complete") {
         await this.plans.taskState(brainId, task.id, "complete", {
           manifestId: selection.manifestId
@@ -387,7 +389,7 @@ export class BuildInitializationCoordinator {
         job = this.jobs.startIngestion({
           brainId,
           manifestId: selection.manifestId,
-          policy: "pretrain",
+          policy,
           epochs: 1,
           resume: true
         }, task.telemetry);
@@ -396,7 +398,7 @@ export class BuildInitializationCoordinator {
           {
             brainId,
             selectionId: task.selectionId,
-            policy: "pretrain",
+            policy,
             epochs: 1
           },
           selection.paths,

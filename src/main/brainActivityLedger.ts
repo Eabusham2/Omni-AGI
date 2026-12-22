@@ -21,6 +21,7 @@ import { checkedConnectedMiniCsvCoverage, checkedConnectedMiniJsonlCoverage, che
   connectedMiniFileEncodeProfiles, isConnectedMiniJsonlName, isConnectedMiniParquetName, type ConnectedMiniFileKind,
   type ConnectedMiniJsonlReceipt, checkedConnectedMiniPreparedJsonl, type ConnectedMiniTextReceipt,
   checkedConnectedMiniParserAlias, type ConnectedMiniParserAlias, checkedConnectedMiniEmptyMediaParser } from "./miniConnectedFileEncode";
+import { isSftFilename } from "./sftSelection";
 
 type ConnectedMiniParserSourceIdentity = Readonly<Pick<TrainingSource, "parserBindingSha256" | "parserExecution">>;
 
@@ -1446,7 +1447,9 @@ export class BrainActivityLedger {
           rawSource.contentHash, rawSource.bytes) : undefined;
     const check = kind === "parquet" ? checkedConnectedMiniParquetCoverage : kind === "arrow" ? checkedConnectedMiniArrowCoverage : checkedConnectedMiniJsonlCoverage;
     const supportedName = kind === "parquet" ? isConnectedMiniParquetName : kind === "arrow" ? isConnectedMiniArrowName : isConnectedMiniJsonlName;
-    const reviewed = check({ ...coverage }, preparedPlugin?.parserExecution.outputBytes ?? rawSource.bytes);
+    const reviewed = kind === "json" && !preparedPlugin && isSftFilename(rawSource.name) && coverage.windows === 0
+      ? checkedConnectedMiniJsonlCoverage({ ...coverage }, rawSource.bytes, true)
+      : check({ ...coverage }, preparedPlugin?.parserExecution.outputBytes ?? rawSource.bytes);
     if ((preparedPlugin ? preparedPlugin.parserExecution.outputRecords !== reviewed.records
       : !supportedName(rawSource.name)) || rawSource.learnedRecords !== reviewed.records ||
         rawSource.learnedParameterSteps !== reviewed.windows + reviewed.dialoguePairs)

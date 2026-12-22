@@ -277,6 +277,7 @@ export const IPC = {
     basemapList: "omni:maps:basemaps:list", basemapSave: "omni:maps:basemaps:save", basemapRemove: "omni:maps:basemaps:remove" },
   data: {
     stageBuildText: "omni:data:stage-build-text",
+    selectSftSets: "omni:data:select-sft-sets",
     selectBuildResources: "omni:data:select-build-resources",
     listBuildResources: "omni:data:list-build-resources",
     discardBuildResource: "omni:data:discard-build-resource",

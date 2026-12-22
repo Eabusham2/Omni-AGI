@@ -88,6 +88,7 @@ import {
 import { isIP } from "node:net";
 import { availableParallelism, freemem } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { COPIED_SFT_ERROR, isSftFilename, isStagedSft } from "./sftSelection";
 import { performance } from "node:perf_hooks";
 import { EventEmitter } from "node:events";
 import { TrainingEventRecorder } from "./trainingEventRecorder";
@@ -6988,7 +6989,8 @@ export class BrainService {
     readonly resourcePlanner?: ResourcePlanner,
     readonly mediaArtifacts?: MediaArtifactRegistry,
     readonly sharedResources?: SharedResourceRegistry,
-    readAccelerationEnabled?: () => Promise<boolean>
+    readAccelerationEnabled?: () => Promise<boolean>,
+    private readonly sftDirectory?: string
   ) {
     this.repository.configureUltraPortability({ request: (method, params, timeoutMs, signal) =>
       this.engine.request(method, params, timeoutMs, signal) });
@@ -13091,7 +13093,7 @@ export class BrainService {
           // A format-9 source may already have irreversibly committed its
           // native trace. Never reclassify its entry or advance it as rejected
           // before the selected receipt can settle.
-          const permanentInputFailure = !connectedImageDataset && (
+          const permanentInputFailure = !connectedImageDataset && !isStagedSft(entry.path, this.sftDirectory) && (
             (error instanceof Error &&
               "code" in error &&
               (error as NodeJS.ErrnoException).code === "ENOENT") ||
@@ -13204,6 +13206,12 @@ export class BrainService {
     connectedMiniRepersonalization = false,
     guidedBasicMemory = false
   ): Promise<{ result: IngestResult; receipt: DatasetEntryReceipt }> {
+    // Direct manifest replay bypasses the task's SFT marker; the copied path is a .data blob.
+    if (entry.sourceRelocation && isSftFilename(entry.sourceRelocation.sourceName)) throw new Error(COPIED_SFT_ERROR);
+    if (isStagedSft(entry.path, this.sftDirectory) &&
+        (entry.format !== "jsonl" || policy !== "encode" || entry.pluginFormat || entry.rejection)) {
+      throw new Error("SFT requires the original validated dialogue file and its native reader.");
+    }
     if (entry.pluginFormat && await this.repository.readConnectedMiniForImageIngest(brainId, signal)) {
       const alias = connectedMiniDatasetParserAlias(entry), media = connectedMiniDatasetMediaBinding(entry);
       if (!alias && !media && (entry.format !== "jsonl" || entry.pluginFormat.parserFormat !== "jsonl" || entry.pluginFormat.executable?.outputFormat !== "jsonl") ||
@@ -13369,6 +13377,7 @@ export class BrainService {
     );
     const kind = trainingKind(path);
     const parserKind = datasetParserKind(entry);
+    const sft = isStagedSft(path, this.sftDirectory);
     let receipt = completedReceipt;
     if (receipt) {
       if (
@@ -13401,7 +13410,7 @@ export class BrainService {
         parametersChanged: false, warnings: ["The reviewed runtime parser traversed the complete source but emitted no modality assets; no neural or modality update ran."],
         coverage, completedAt };
       await onWorkerCompleted(receipt);
-    } else if (duplicate && !forceReplay && epoch === 0) {
+    } else if (duplicate && !sft && !forceReplay && epoch === 0) {
       receipt = {
         schemaVersion: 1,
         manifestId: manifest.id,
@@ -13468,7 +13477,8 @@ export class BrainService {
             ...(entry.sourceRelocation ? { name: entry.sourceRelocation.sourceName } : {}),
             kind: prepared?.parserFormat ?? parserKind,
             policy,
-            ...(guidedBasicMemory && [6, 7].includes(brain.config.nativeArchitecture?.formatVersion ?? 0) ? { guidedBasicMemory: true } : {}),
+            ...(sft ? { supervisedFineTuning: true } :
+              guidedBasicMemory && [6, 7].includes(brain.config.nativeArchitecture?.formatVersion ?? 0) ? { guidedBasicMemory: true } : {}),
             contentHash: prepared?.provenance.outputSha256 ?? contentHash,
             transactionKey,
             idempotencyKey: transactionKey,
@@ -13476,7 +13486,7 @@ export class BrainService {
             manifestHash: manifest.manifestHash,
             entryIndex: entry.index,
             committedSqliteSnapshot: entry.snapshotKind === "sqlite",
-            allowReplay: Boolean(entry.pluginFormat) || forceReplay || epoch > 0,
+            allowReplay: sft || Boolean(entry.pluginFormat) || forceReplay || epoch > 0,
             epoch,
             config: this.usesMiniPrimaryKv(brain.config) && brain.readiness.state === "initializing"
               ? this.miniBuildWorkerConfig(brain.config, this.miniBuildTrainingSpillPlans.get(brainId)) : brain.config,
@@ -13842,6 +13852,7 @@ export class BrainService {
     parserAlias?: ConnectedMiniParserAlias, webSource?: ConnectedMiniWebSource):
     Promise<{ result: IngestResult; receipt: DatasetEntryReceipt }> {
     const { path, contentSha256: contentHash } = entry, brainId = brain.id, sourceName = basename(path);
+    const sft = isStagedSft(path, this.sftDirectory);
     const extension = extname(path).toLowerCase();
     const datasetKind = parserAlias ? connectedMiniAliasKind(parserAlias.binding.parserFormat) : plugin ? "json"
       : entry.format === "image" ? "image" : entry.format === "audio" && isConnectedMiniMediaName("audio", sourceName) ? "audio"
@@ -13874,6 +13885,7 @@ export class BrainService {
     }
     const previousEpochTransactionKey = epoch > 0 ? datasetTransactionKey(manifest.id, entry.index, epoch - 1, contentHash, "encode", runId) : undefined;
     const targetFor = (kind: ConnectedMiniFileKind | "gif") => ({ path, bytes: entry.bytes, sourceName, contentSha256: contentHash, transactionKey,
+      ...(sft ? { supervisedFineTuning: true as const } : {}),
       ...(previousEpochTransactionKey ? { previousEpochTransactionKey } : {}),
       ...(plugin ? { preparedPlugin: plugin.evidence } : {}),
       ...(parserAlias ? { parserAlias } : {}),
@@ -14065,6 +14077,7 @@ export class BrainService {
       requireOwner();
       const request = { brainId, storagePath: this.repository.brainDirectory(brainId), path: dispatchPath,
         name: sourceName, jobId, policy: "encode", contentHash, transactionKey, idempotencyKey: transactionKey,
+        ...(sft ? { supervisedFineTuning: true as const } : {}),
         manifestId: manifest.id, manifestHash: manifest.manifestHash, entryIndex: entry.index, epoch, allowReplay: false, committedSqliteSnapshot: false,
         ...(plugin ? { preparedPlugin: plugin.evidence } : {}),
         ...(parserAlias ? { parserAlias } : {}),

@@ -9,6 +9,7 @@ import type {
 } from "../shared/types";
 import { normalizePersistedTrainingTelemetry } from "../shared/trainingTelemetry";
 import { BrainRepository } from "./brainRepository";
+import { isSftSelectionId } from "./sftSelection";
 
 const SAFE_ID = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
 const FILE_NAME = "initialization.json";
@@ -296,7 +297,10 @@ export class BuildInitializationPlanStore {
     const now = new Date().toISOString();
     const seenSelections = new Set<string>();
     const seenUrls = new Set<string>();
-    const tasks: InitialLearningTask[] = resources.map((resource) => {
+    // The desktop appends private profile material after the user's choices.
+    // Keep ordinary study first and persist the chosen SFT order for retries.
+    const rank = (item: InitialResourceReference) => Number(item.kind === "selection" && isSftSelectionId(item.selectionId));
+    const tasks: InitialLearningTask[] = [...resources].sort((a, b) => rank(a) - rank(b)).map((resource) => {
       if (resource.kind === "selection") {
         if (!SAFE_ID.test(resource.selectionId) || seenSelections.has(resource.selectionId)) {
           throw new Error("An initial dataset selection is invalid or duplicated.");

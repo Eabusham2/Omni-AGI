@@ -24,6 +24,16 @@ async function fixture(overrides: Partial<StarterMaterialsDependencies> = {}) {
 const request = { requestId: "request-1", materialId: "reading", tier: "small" as const };
 
 describe("optional initial-learning starter source custody", () => {
+  it("rejects malformed UltraChat downloads before publishing SFT and removes the temporary archive", async () => {
+    const f = await fixture();
+    const stage = vi.fn(async () => []);
+    await expect(f.service.stageSftSample("small", { stageSftFiles: stage })).rejects.toThrow(/size|checksum/i);
+    expect(f.fetch.mock.calls[0]![0].pathname).toMatch(/ultrachat-200k-small\.zip\.part00001$/);
+    expect(stage).not.toHaveBeenCalled();
+    expect(await f.selections.list()).toEqual([]);
+    expect(await readdir(join(f.root, "sources"))).toEqual([]);
+  });
+
   it("lists useful text/image/audio/video sizes without fetching or building anything", async () => {
     const f = await fixture();
     const catalog = await f.service.catalog();

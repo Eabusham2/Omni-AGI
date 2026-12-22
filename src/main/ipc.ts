@@ -1732,6 +1732,28 @@ export function registerIpcHandlers(dependencies: IpcDependencies): () => void {
     if (!dependencies.stagedLearningText) throw new Error("Pasted learning material is unavailable in this runtime.");
     return dependencies.stagedLearningText.stage(value);
   });
+  handle(IPC.data.selectSftSets, async (event, id?: string) => {
+    const staging = dependencies.stagedLearningText;
+    if (!staging) throw new Error("SFT sets are unavailable in this runtime.");
+    if (id === "ultrachat-small" || id === "ultrachat-medium") {
+      if (!dependencies.starterMaterials) throw new Error("SFT downloads are unavailable in this runtime.");
+      const controller = new AbortController();
+      const stop = () => controller.abort();
+      event.sender.once("destroyed", stop);
+      try {
+        return await dependencies.starterMaterials.stageSftSample(id === "ultrachat-small" ? "small" : "medium",
+          staging, controller.signal);
+      } finally { event.sender.removeListener("destroyed", stop); }
+    }
+    if (id !== undefined) return staging.stageSftCatalog(requireId(id, "SFT set id"));
+    const choice = await dialog.showOpenDialog(senderWindow(event), {
+      title: "Choose supervised fine-tuning sets",
+      properties: ["openFile", "multiSelections"],
+      filters: [{ name: "SFT examples", extensions: ["json", "jsonl", "ndjson"] }]
+    });
+    if (choice.canceled || !choice.filePaths.length) return [];
+    return staging.stageSftFiles(choice.filePaths);
+  });
   handle(
     IPC.data.selectBuildResources,
     async (
@@ -1786,7 +1808,7 @@ export function registerIpcHandlers(dependencies: IpcDependencies): () => void {
     }
   );
   handle(IPC.data.listBuildResources, async () => (await buildSelections.list())
-    .filter(selection => !dependencies.personalizedBuildMaterials?.isManagedSelection(selection.id)));
+    .filter(selection => !selection.id.startsWith("sft-") && !dependencies.personalizedBuildMaterials?.isManagedSelection(selection.id)));
   handle(IPC.data.discardBuildResource, async (_event, selectionId: string) => {
     const id = requireId(selectionId, "build resource selection id");
     if (dependencies.personalizedBuildMaterials?.isManagedSelection(id))

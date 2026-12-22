@@ -18,6 +18,7 @@ import { connectedMiniFileProfile, connectedMiniStockMediaProfile, isConnectedMi
   isConnectedMiniDocumentKind, type ConnectedMiniDocumentKind, type ConnectedMiniFileKind,
   checkedConnectedMiniPreparedJsonl, connectedMiniPreparedJsonlPath, type ConnectedMiniPreparedJsonl,
   checkedConnectedMiniParserAlias, type ConnectedMiniParserAlias } from "./miniConnectedFileEncode";
+import { isSftFilename } from "./sftSelection";
 import { checkedConnectedMiniMediaAssets, checkedConnectedMiniPreparedMedia, connectedMiniParserMediaPath,
   type ConnectedMiniPreparedMedia } from "./miniConnectedParserMedia";
 import type { PluginPreparedMediaAsset } from "../shared/plugins";
@@ -437,6 +438,7 @@ export interface ConnectedMiniMergeWire extends ConnectedMiniLoadWire {
 }
 
 type MiniConnectedFileEncodeRequest<K extends ConnectedMiniFileKind> = Readonly<{
+  supervisedFineTuning?: true;
   brainId: string; storagePath: string; path: string; name: string; jobId: string;
   kind: K; policy: "encode"; contentHash: string; transactionKey: string; idempotencyKey: string;
   manifestId: string; manifestHash: string; entryIndex: number; epoch: number; allowReplay: false; committedSqliteSnapshot: K extends "sqlite" ? boolean : false;
@@ -3100,6 +3102,7 @@ export class EngineSupervisor extends EventEmitter {
     const mediaName = kind === "audio" || kind === "video";
     const fields = ["brainId", "storagePath", "path", "name", "jobId", "kind", "policy", "contentHash", "transactionKey", "idempotencyKey",
       "manifestId", "manifestHash", "entryIndex", "epoch", "allowReplay", "committedSqliteSnapshot",
+      ...(params.supervisedFineTuning === true ? ["supervisedFineTuning"] : []),
       ...(preparedPlugin ? ["preparedPlugin"] : []),
       ...(parserAlias ? ["parserAlias"] : []),
       ...(params.runId !== undefined ? ["runId"] : []), ...(params.epoch > 0 ? ["previousEpochTransactionKey"] : [])];
@@ -3118,6 +3121,8 @@ export class EngineSupervisor extends EventEmitter {
           (kind === "arrow" && (!isConnectedMiniArrowName(params.path) || !isConnectedMiniArrowName(params.name))) ||
           (kind === "pdf" && (!isConnectedMiniPdfName(params.path) || !isConnectedMiniPdfName(params.name))) ||
           (kind === "sqlite" && (!isConnectedMiniSqliteName(params.path) || !isConnectedMiniSqliteName(params.name))))) ||
+        (params.supervisedFineTuning && (kind !== "json" || preparedPlugin || parserAlias ||
+          !isSftFilename(params.name) || params.name !== basename(params.path))) ||
         (parserAlias && (preparedPlugin || basename(params.path) !== params.name)) ||
         (preparedPlugin && (kind !== "json" || params.path !== connectedMiniPreparedJsonlPath(params.storagePath, params.transactionKey, preparedPlugin))) ||
         params.policy !== "encode" || !Number.isSafeInteger(params.epoch) || params.epoch < 0 || params.allowReplay !== false ||

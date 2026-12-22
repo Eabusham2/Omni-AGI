@@ -3,6 +3,7 @@ import { createWriteStream } from "node:fs";
 import { lstat, mkdir, open, rename, rm } from "node:fs/promises";
 import { once } from "node:events";
 import { basename, join } from "node:path";
+import { COPIED_SFT_ERROR, isSftSelectionId } from "./sftSelection";
 import type { DatasetManifest, IngestResult, TrainingCoverage, WebCrawlRequest, WebCrawlResult, ToolExecutionResult, ToolInvocation, ChatResult } from "../shared/types";
 import type { InstanceResumeAttachment } from "../shared/instanceLifecycleApi";
 import type { FactCheckClaim, FactCheckRequest, FactCheckReviewRequest, FactCheckWorkspace, LearningInput,
@@ -258,8 +259,9 @@ export class LearningCoordinator {
       } else if (input.kind === "selection") {
         const selection = await this.options.selectedResources?.get(input.selectionId);
         if (!selection) throw new Error("The selected learning material is no longer available.");
-        sources.push({ id: sourceId, kind: "selection", label: selection.label, state: "pending",
-          spec: { kind: "selection", selectionId: input.selectionId } });
+        const sft = isSftSelectionId(selection.sourceId ?? selection.id);
+        sources.push({ id: sourceId, kind: "selection", label: sft ? "SFT · " + selection.label : selection.label, state: "pending",
+          spec: { kind: "selection", selectionId: input.selectionId, ...(sft ? { supervisedFineTuning: true } : {}) } });
       } else sources.push({ id: sourceId, kind: "web", label: input.url, state: "pending", crawlId: sourceId.slice(0, 32), spec: { ...input } });
     }
     const createdAt = new Date().toISOString();
@@ -371,6 +373,7 @@ export class LearningCoordinator {
               state: result.coverage.complete && !result.stopped ? "complete" : "paused",
               result: { crawlId: result.crawlId, visited: result.visited, skipped: result.skipped, resultLog: result.resultLog, warnings: result.warnings } });
           } else {
+            if (source.kind === "dataset" && source.spec.supervisedFineTuning === true) throw new Error(COPIED_SFT_ERROR);
             let manifestId = source.manifestId;
             if (!manifestId && source.kind === "selection") {
               if (store.get(active.taskId).inheritedFrom) throw new Error("The inherited selected material needs its original prepared snapshot; parent selection IDs are not new file grants.");
@@ -416,7 +419,7 @@ export class LearningCoordinator {
         this.emit(store.get(active.taskId));
         // The paused source owns an exact native cursor. Do not begin another
         // source and conceal that incomplete traversal behind aggregate 100%.
-        if (source.state === "paused") break;
+        if (source.state === "paused" || (source.state === "failed" && source.spec.supervisedFineTuning === true)) break;
       }
       if (stopped()) {
         this.emit(store.update(active.taskId, { state: active.desired, phase: "safe-boundary", label: active.desired === "stopped" ? "Stopped · committed learning retained" : "Paused · exact source progress retained" }, active.desired));

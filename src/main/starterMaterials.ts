@@ -1,12 +1,13 @@
 import { createHash, randomUUID } from "node:crypto";
-import { lstat, mkdir, open, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, open, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { STARTER_MATERIAL_CATALOG, STARTER_MATERIAL_SOURCES, starterMaterialFamily,
   type StarterMaterial, type StarterMaterialAttachRequest, type StarterMaterialProgress, type StarterMaterialSource } from "../shared/starterMaterials";
 import type { BuildResourceSelection } from "../shared/types";
 import { BuildResourceSelectionStore, type StoredBuildResourceSelection } from "./buildResourceSelections";
 import { DiskReservePauseError, requireDiskWrite } from "./diskSpace";
-import { fetchStarterBundleCatalog, prepareStarterArchive, unpackStarterZstd } from "./starterMaterialArchives";
+import { fetchStarterBundleCatalog, prepareStarterArchive, TRAINING_MATERIAL_BASE, unpackStarterZstd } from "./starterMaterialArchives";
+import type { StagedLearningTextService } from "./stagedLearningText";
 
 const ID = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
 const UUID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
@@ -186,6 +187,30 @@ export class StarterMaterialsService {
       if ((error as NodeJS.ErrnoException)?.code === "ENOSPC") throw new Error("Not enough disk space to download or unpack this material. Free space or choose a smaller selection, then retry.");
       throw error;
     } finally { this.active.delete(key); }
+  }
+
+  /** Both pinned samples are prefixes of UltraChat train_sft-00000. Only the
+   * conversation file goes to the pair converter, never cards or test data. */
+  async stageSftSample(tier: "small" | "medium", staging: Pick<StagedLearningTextService, "stageSftFiles">,
+    signal: AbortSignal = new AbortController().signal): Promise<BuildResourceSelection[]> {
+    const [bytes, expandedBytes, sha256, count] = tier === "small"
+      ? [1922269, 6836633, "974c4dc83912337da379d869477b5f17adca9f77c38c1ab01c97b3abb0e06d57", "1,000"] as const
+      : [19238244, 69010084, "19f50fa91e5f2c84c0203048eb8f54e074b9e76f1666552d0a2df4defd1fdf42", "10,000"] as const;
+    const filename = `ultrachat-200k-${tier}.zip`;
+    const directory = await mkdtemp(join(await this.prepareRoot(), "sft-"));
+    try {
+      const { root } = await prepareStarterArchive({
+        archive: { filename, bytes, expandedBytes, sha256, fileCount: 3,
+          parts: [{ url: TRAINING_MATERIAL_BASE + filename + ".part00001", bytes, sha256 }] },
+        directory, signal, fetch: this.dependencies.fetch, progress: () => {},
+        checkDisk: amount => this.disk(directory, amount, signal)
+      });
+      signal.throwIfAborted();
+      return await staging.stageSftFiles([join(root, "ultrachat-200k", "samples", tier + ".jsonl")],
+        `UltraChat · ${count} conversations`);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
   }
 
   async discard(selectionId: string): Promise<boolean> {

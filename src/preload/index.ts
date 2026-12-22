@@ -684,6 +684,7 @@ const api: OmniApi = {
   },
   data: {
     stageBuildText: text => invoke(IPC.data.stageBuildText, text),
+    selectSftSets: id => invoke(IPC.data.selectSftSets, id),
     selectBuildResources: (kind, selection) =>
       invoke(IPC.data.selectBuildResources, kind, selection),
     listBuildResources: () => invoke(IPC.data.listBuildResources),

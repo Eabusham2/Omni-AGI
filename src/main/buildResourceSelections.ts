@@ -218,6 +218,16 @@ export class BuildResourceSelectionStore {
     await this.persist();
   }
 
+  /** Publish new picker sources together, and only after the index is durable. */
+  async putSelectedBatch(selections: readonly StoredBuildResourceSelection[]): Promise<void> {
+    if (!selections.length) return;
+    await this.initialize();
+    const batch = selections.map(validateSelection);
+    if (batch.some(item => item.state !== "selected") || new Set(batch.map(item => item.id)).size !== batch.length)
+      throw new Error("Expected unique, unclaimed Build resources.");
+    await this.persist(batch);
+  }
+
   async delete(id: string): Promise<boolean> {
     await this.initialize();
     if (this.hasReferences(id)) throw new Error("Other learning consumers still reference this Build source.");
@@ -433,14 +443,17 @@ export class BuildResourceSelectionStore {
     for (const selection of this.selections.values()) this.sourceFor(selection);
   }
 
-  private async persist(): Promise<void> {
-    const snapshot: StoredSelectionDocument = {
-      schemaVersion: 1,
-      selections: [...this.selections.values()]
-        .sort((left, right) => left.createdAt.localeCompare(right.createdAt))
-        .map(cloneSelection)
-    };
-    this.writeQueue = this.writeQueue.then(async () => {
+  private async persist(batch: readonly StoredBuildResourceSelection[] = []): Promise<void> {
+    const write = this.writeQueue.then(async () => {
+      // Snapshot at the head of the queue so subsequent writes include the
+      // previous batch only if it committed successfully.
+      if (batch.some(item => this.selections.has(item.id))) throw new Error("A Build resource ID is already in use.");
+      const snapshot: StoredSelectionDocument = {
+        schemaVersion: 1,
+        selections: [...this.selections.values(), ...batch]
+          .sort((left, right) => left.createdAt.localeCompare(right.createdAt))
+          .map(cloneSelection)
+      };
       await mkdir(dirname(this.path), { recursive: true });
       const temporary = `${this.path}.${randomUUID()}.next`;
       await writeFile(temporary, JSON.stringify(snapshot, null, 2), {
@@ -468,7 +481,11 @@ export class BuildResourceSelectionStore {
           throw replacementError;
         }
       }
+      for (const item of batch) this.selections.set(item.id, item);
     });
-    await this.writeQueue;
+    // A failed batch never mutated the map: report it to its own caller
+    // without rejecting later writes or requiring a second rollback write.
+    this.writeQueue = batch.length ? write.catch(() => undefined) : write;
+    await write;
   }
 }

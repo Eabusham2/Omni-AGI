@@ -263,11 +263,14 @@ _ROW_READERS = {"csv": _csv_records, "jsonl": _jsonl_records, "parquet": _parque
                 "arrow": _arrow_records, "pdf": _pdf_records, "sqlite": _sqlite_records}
 
 
-def _typed_row(record, order, reading_sha):
+def _typed_row(record, order, reading_sha, *, sft=False):
     from .brain import AdaptiveBrain
 
     dialogue = record.provenance.get("format") == "typed-dialogue"
-    pairs = AdaptiveBrain._typed_dialogue_pairs(record.provenance)
+    if sft:
+        pairs = [(pair["human"], pair["brain"]) for pair in record.provenance["dialoguePairs"]]
+    else:
+        pairs = AdaptiveBrain._typed_dialogue_pairs(record.provenance)
     order.update(b"\1" if dialogue else b"\0")
     order.update(reading_sha)
     order.update(len(pairs).to_bytes(8, "big"))
@@ -280,15 +283,21 @@ def _typed_row(record, order, reading_sha):
     return int(dialogue), pairs, targets
 
 
+def _source_rows(kind, stream, coverage, working, check, sft_id):
+    if sft_id:
+        from .sft import iter_sft_records
+        return iter_sft_records(stream, sft_id, coverage, policy=working.resource_policy, check=check, expected_id=sft_id)
+    return _ROW_READERS[kind](stream, coverage, working)
+
+
 @contextmanager
-def _verified_record_source(path, expected, working, check, *, kind, sole_link=False, native_alias=False):
+def _verified_record_source(path, expected, working, check, *, kind, sole_link=False, native_alias=False, sft_id=None):
     if kind == "text":
         with _verified_text(path, expected, working.resource_policy, check, native_alias=native_alias) as selected:
             yield (*selected, None)
         return
     label = _FILE_LABEL[kind]
     restore = {"csv": _replay_utf8_stream, "jsonl": _replay_binary_stream, "parquet": replay_parquet_source}.get(kind, replay_held_document)
-    records_for = _ROW_READERS[kind]
     with _held_record_file(path, working.resource_policy, kind=kind, sole_link=sole_link, native_alias=native_alias) as (raw, size, require_source):
         if kind == "parquet":
             verify_parquet_bytes(raw, size, expected, require_source, check)
@@ -300,12 +309,12 @@ def _verified_record_source(path, expected, working, check, *, kind, sole_link=F
             coverage = DatasetCoverage()
             normalized, order = 0, sha256()
             typed, pair_count, targets = 0, 0, 0
-            with parser_cancellation(check), closing(records_for(stream, coverage, working)) as source:
+            with parser_cancellation(check), closing(_source_rows(kind, stream, coverage, working, check, sft_id)) as source:
                 for record in source:
                     if kind in _DIALOGUE_KINDS:
                         reading = record.text.encode("utf-8")
                         normalized += len(reading)
-                        is_dialogue, pairs, row_targets = _typed_row(record, order, sha256(reading).digest())
+                        is_dialogue, pairs, row_targets = _typed_row(record, order, sha256(reading).digest(), sft=bool(sft_id))
                         typed += is_dialogue
                         pair_count += len(pairs)
                         targets += row_targets
@@ -357,11 +366,13 @@ def _require_assemblies(brain, regions, content, kind):
                 raise ValueError("Connected Mini text completion cannot borrow another regional assembly")
 
 
-def _valid_geometry(kind, extent, records, windows, normalized):
+def _valid_geometry(kind, extent, records, windows, normalized, *, sft=False):
+    if sft and (kind != "jsonl" or windows != 0):
+        return False
     if kind in _SEEKABLE_KINDS:
         return (all(type(value) is int and 0 < value <= MAX_PARQUET_COUNT for value in (extent, records, windows, normalized))
                 and records <= normalized and records <= windows <= normalized + 2 * records)
-    if type(records) is not int or not 0 < records <= extent or type(windows) is not int or windows < records:
+    if type(records) is not int or not 0 < records <= extent or type(windows) is not int or (not sft and windows < records):
         return False
     if kind in ("csv", "jsonl"):
         minimum = 2 * records if kind == "csv" else records
@@ -384,14 +395,16 @@ def _valid_dialogue_geometry(records, normalized, typed, pairs, target_windows, 
             and (pairs > 0 and typed > 0 or pairs == target_windows == targets == 0))
 
 
-def _matches_dialogue_receipt(receipt, census, kind):
+def _matches_dialogue_receipt(receipt, census, kind, *, sft=False):
     typed, pairs, target_windows, targets = (receipt[key] for key in _DIALOGUE_GEOMETRY)
+    if sft and not (kind == "jsonl" and receipt["windows"] == 0 and typed == pairs == receipt["records"]):
+        return False
     return ((typed, pairs, targets) == census[3:] and _valid_dialogue_geometry(
         receipt["records"], receipt["normalizedBytes"], typed, pairs, target_windows, targets)
         and (kind not in _SEEKABLE_KINDS or max(targets, receipt["windows"] + pairs) <= MAX_PARQUET_COUNT))
 
 
-def _completed_file(brain, trace_id, content, name_sha, transaction, extent, kind, census, prepared_plugin=None, parser_alias=None):
+def _completed_file(brain, trace_id, content, name_sha, transaction, extent, kind, census, prepared_plugin=None, parser_alias=None, *, sft=False):
     row = brain.conversation.connection.execute("SELECT length(CAST(payload_json AS BLOB)) FROM entries WHERE entry_key=?",
         ("trace:" + trace_id,)).fetchone()
     if row is None:
@@ -413,9 +426,9 @@ def _completed_file(brain, trace_id, content, name_sha, transaction, extent, kin
                 or receipt.get("parserAlias") != parser_alias
                 or (receipt["transactionKey"], receipt["contentSha256"], receipt["sourceNameSha256"]) != (transaction, content, name_sha)
                 or type(receipt["sourceBytes"]) is not int or receipt["sourceBytes"] != extent
-                or not _valid_geometry(kind, extent, receipt["records"], receipt["windows"], receipt.get("normalizedBytes"))
+                or not _valid_geometry(kind, extent, receipt["records"], receipt["windows"], receipt.get("normalizedBytes"), sft=sft)
                 or (census is not None and (receipt["records"], receipt["normalizedBytes"]) != census[:2])
-                or (kind in _DIALOGUE_KINDS and not _matches_dialogue_receipt(receipt, census, kind))
+                or (kind in _DIALOGUE_KINDS and not _matches_dialogue_receipt(receipt, census, kind, sft=sft))
                 or type(receipt["loss"]) is not float or not math.isfinite(receipt["loss"]) or receipt["loss"] <= 0):
             raise ValueError(f"Connected Mini {kind} transaction conflicts with its exact completed source coverage")
         _require_assemblies(brain, receipt["regions"], content, kind)
@@ -454,9 +467,10 @@ def ingest_mini_connected_csv(worker, brain, path, *, source_name, content_sha25
 
 
 def ingest_mini_connected_jsonl(worker, brain, path, *, source_name, content_sha256, transaction_key, cancelled=None,
-                                prepared_plugin=None, parser_alias=None):
+                                prepared_plugin=None, parser_alias=None, supervised_fine_tuning=False):
     return _encode_records(worker, brain, path, kind="jsonl", source_name=source_name, content_sha256=content_sha256,
-                           transaction_key=transaction_key, cancelled=cancelled, prepared_plugin=prepared_plugin, parser_alias=parser_alias)
+                           transaction_key=transaction_key, cancelled=cancelled, prepared_plugin=prepared_plugin, parser_alias=parser_alias,
+                           sft=supervised_fine_tuning)
 
 
 def ingest_mini_connected_parquet(worker, brain, path, *, source_name, content_sha256, transaction_key, cancelled=None, parser_alias=None):
@@ -502,7 +516,7 @@ def _train_file_pair(brain, mount, hosts, human, response, limit, boundary, labe
 
 
 def _encode_records(worker, brain, path, *, kind, source_name, content_sha256, transaction_key, cancelled,
-                    prepared_plugin=None, parser_alias=None, committed_sqlite_snapshot=False):
+                    prepared_plugin=None, parser_alias=None, committed_sqlite_snapshot=False, sft=False):
     """Apply all verified records; expose only one observed native Root."""
     from .brain import _iso_now
     from .unlearning_fence import reject_source
@@ -541,7 +555,8 @@ def _encode_records(worker, brain, path, *, kind, source_name, content_sha256, t
 
     check()
     working = brain.working_attention_pager
-    with _verified_record_source(path, output_sha256, working, check, kind=kind, sole_link=execution is not None or committed_sqlite_snapshot,
+    sft_id = Path(path).stem if sft else None
+    with _verified_record_source(path, output_sha256, working, check, kind=kind, sft_id=sft_id, sole_link=sft or execution is not None or committed_sqlite_snapshot,
                                  native_alias=parser_alias is not None) as (
             stream, extent, require_source, require_consumed, census):
         if execution is not None and (extent != execution["outputBytes"] or census[0] != execution["outputRecords"]):
@@ -557,7 +572,10 @@ def _encode_records(worker, brain, path, *, kind, source_name, content_sha256, t
             require_source()
             return False
 
-        prior = _completed_file(brain, trace_id, content_sha256, name_sha, transaction_key, extent, kind, census, prepared_plugin, parser_alias)
+        if sft and (kind != "jsonl" or not census or not census[0] == census[3] == census[4]):
+            raise ValueError("Connected Mini SFT requires a user and assistant pair in every record")
+        prior = _completed_file(brain, trace_id, content_sha256, name_sha, transaction_key, extent, kind, census,
+                                prepared_plugin, parser_alias, sft=sft)
         if prior is not None:
             check()
             require_source()
@@ -588,7 +606,7 @@ def _encode_records(worker, brain, path, *, kind, source_name, content_sha256, t
                 typed, pair_count, target_windows, targets = 0, 0, 0, 0
                 ordered_rows = sha256() if census is not None else None
                 rows = (_iter_text_stream(stream, "verified text", coverage, _RECORD_CHARS) if kind == "text"
-                        else _ROW_READERS[kind](stream, coverage, working))
+                        else _source_rows(kind, stream, coverage, working, check, sft_id))
                 with parser_cancellation(check), closing(rows) as source:
                     for record in source:
                         boundary("Connected Mini text record admission")
@@ -603,8 +621,10 @@ def _encode_records(worker, brain, path, *, kind, source_name, content_sha256, t
                                 raise ValueError("Connected Mini CSV changed its normalized row before learning")
                             ordered_rows.update(source_sha)
                         elif kind in _DIALOGUE_KINDS:
-                            is_dialogue, pairs, _row_targets = _typed_row(record, ordered_rows, source_sha)
+                            is_dialogue, pairs, _row_targets = _typed_row(record, ordered_rows, source_sha, sft=sft)
                             typed += is_dialogue
+                            if sft and (len(pairs) != 1 or record.provenance.get("omniSft") != Path(source_name).stem):
+                                raise ValueError("Connected Mini SFT record does not belong to this selection")
                         elif kind in ("pdf", "sqlite"):
                             ordered_rows.update(source_sha)
                         reject_source(brain, hashes=(source_sha.hex(),))
@@ -615,16 +635,19 @@ def _encode_records(worker, brain, path, *, kind, source_name, content_sha256, t
                         resident = (_scoped_resident_saved_activation_hooks(regional_working, brain.resource_policy,
                             lambda working: _file_media_saved_activations(working, "text", _relay_nested=True))
                             if not brain.working_attention_pager.scratch_budget_bytes else nullcontext())
-                        with resident:
-                            started = True
-                            measured, steps = _text_objective(brain, hosts, text, cue, token_limit, 1,
-                                                             stopped, boundary, source_sha)
-                        if steps != (count + token_limit - 1) // (token_limit - 1):
-                            raise RuntimeError("Connected Mini text lost a native byte-token training window")
+                        # SFT uses the native masked pair objective below. The full
+                        # prompt/reply transcript must not also train as plain text.
+                        started = True
+                        if not sft:
+                            with resident:
+                                measured, steps = _text_objective(brain, hosts, text, cue, token_limit, 1,
+                                                                 stopped, boundary, source_sha)
+                            if steps != (count + token_limit - 1) // (token_limit - 1):
+                                raise RuntimeError("Connected Mini text lost a native byte-token training window")
+                            weighted_loss += measured["loss"] * steps
+                            windows += steps
                         weighted_cue.add_(cue, alpha=count)
                         learned_bytes += count
-                        weighted_loss += measured["loss"] * steps
-                        windows += steps
                         records += 1
                         for human, response in pairs:
                             boundary(f"Connected Mini {label} supervised response")
@@ -639,7 +662,7 @@ def _encode_records(worker, brain, path, *, kind, source_name, content_sha256, t
                 if kind in _DIALOGUE_KINDS:
                     consumed_census += (typed, pair_count, targets)
                 if (not 0 < records == coverage.processed_records or coverage.processed_bytes != extent
-                        or not _valid_geometry(kind, extent, records, windows, learned_bytes)
+                        or not _valid_geometry(kind, extent, records, windows, learned_bytes, sft=sft)
                         or consumed_census != census
                         or (kind in _DIALOGUE_KINDS and not _valid_dialogue_geometry(
                             records, learned_bytes, typed, pair_count, target_windows, targets))

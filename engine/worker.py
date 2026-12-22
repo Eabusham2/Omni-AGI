@@ -6239,6 +6239,12 @@ class Worker(WorkerLifecycle, WorkerMcpSampling, WorkerAppObservation, WorkerSpa
 
     def ingest(self, params: Dict[str, Any], request_id: Optional[str]) -> Dict[str, Any]:
         transaction_key = params.get("transactionKey", params.get("idempotencyKey", ""))
+        sft = params.get("supervisedFineTuning", False)
+        if type(sft) is not bool or sft and (
+                not transaction_key or params.get("policy") != "encode" or params.get("kind") not in ("json", "jsonl")
+                or type(params.get("path")) is not str or not params["path"].endswith(".jsonl")
+                or any(key in params for key in ("text", "preparedMedia", "mediaAssets", "preparedPlugin", "parserAlias"))):
+            raise RpcFault(-32602, "SFT requires an identified, staged JSON Lines dataset")
         if not isinstance(transaction_key, str) or (
             transaction_key and not re.fullmatch(r"[a-f0-9]{64}", transaction_key)
         ):
@@ -6274,7 +6280,8 @@ class Worker(WorkerLifecycle, WorkerMcpSampling, WorkerAppObservation, WorkerSpa
             # and Root selection; no generic legacy job may load this brain.
             allowed = {"brainId", "storagePath", "jobId", "path", "name", "kind", "policy", "contentHash", "expectedSha256",
                        "transactionKey", "idempotencyKey", "manifestId", "manifestHash", "entryIndex", "config",
-                       "epoch", "allowReplay", "committedSqliteSnapshot", "runId", "previousEpochTransactionKey", "preparedPlugin", "parserAlias"}
+                       "epoch", "allowReplay", "committedSqliteSnapshot", "runId", "previousEpochTransactionKey", "preparedPlugin", "parserAlias",
+                       "supervisedFineTuning"}
             path, name, epoch, kind = params.get("path"), params.get("name", ""), params.get("epoch", 0), params.get("kind")
             committed_sqlite_snapshot = params.get("committedSqliteSnapshot", False)
             if (set(params) - allowed or type(path) is not str or not path or "\0" in path or type(name) is not str
@@ -6377,6 +6384,7 @@ class Worker(WorkerLifecycle, WorkerMcpSampling, WorkerAppObservation, WorkerSpa
             try:
                 return encode(self, brain, path, source_name=name or Path(path).name,
                     content_sha256=params.get("contentHash", params.get("expectedSha256")), transaction_key=transaction_key,
+                    **({"supervised_fine_tuning": True} if sft else {}),
                     cancelled=lambda: request_cancelled() or bool(job and job in self.cancelled_jobs),
                     **({"prepared_plugin": prepared_plugin} if prepared_plugin is not None else {}),
                     **({"committed_sqlite_snapshot": True} if committed_sqlite_snapshot else {}),
@@ -6402,6 +6410,7 @@ class Worker(WorkerLifecycle, WorkerMcpSampling, WorkerAppObservation, WorkerSpa
                     (teaching_scope(brain) if params.get("guidedBasicMemory") is True
                      and params.get("policy", "encode") != "archive" and params.get("quarantine") is not True else nullcontext()):
                 result = native_activity_call(brain, brain.ingest,
+                    **({"supervised_fine_tuning": True} if sft else {}),
                     path=str(params["path"]) if params.get("path") else None,
                     text=(
                         str(params["text"])

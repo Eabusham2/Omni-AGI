@@ -957,6 +957,7 @@ export type ConnectedMiniFileIngestProof = ConnectedMiniImageIngestProof | Conne
   ConnectedMiniTextIngestProof | ConnectedMiniCsvIngestProof | ConnectedMiniJsonlIngestProof | ConnectedMiniParquetIngestProof |
   ConnectedMiniArrowIngestProof | ConnectedMiniPdfIngestProof | ConnectedMiniSqliteIngestProof;
 export type ConnectedMiniFileIngestTarget = ConnectedMiniImageIngestTarget &
+  Readonly<{ supervisedFineTuning?: true }> &
   Readonly<{ previousEpochTransactionKey?: string; preparedPlugin?: ConnectedMiniPreparedJsonl; parserAlias?: ConnectedMiniParserAlias }> & (Readonly<{ kind?: "image"; sourceBytes?: never }> |
   Readonly<{ kind: "audio" | "video" | "gif" | ConnectedMiniDocumentKind; sourceBytes: number }>);
 
@@ -1217,7 +1218,8 @@ export async function withSelectedMiniFileIngestReceipt<T>(brainDirectory: strin
       const pdf = kind === "pdf" ? checkedConnectedMiniPdfCoverage(receipt, sourceBytes!) : undefined;
       const arrow = kind === "arrow" ? checkedConnectedMiniArrowCoverage(receipt, sourceBytes!) : undefined;
       const parquet = kind === "parquet" ? checkedConnectedMiniParquetCoverage(receipt, sourceBytes!) : undefined;
-      const jsonl = kind === "json" ? checkedConnectedMiniJsonlCoverage(receipt, preparedPlugin?.parserExecution.outputBytes ?? sourceBytes!) : undefined;
+      const jsonl = kind === "json" ? checkedConnectedMiniJsonlCoverage(receipt, preparedPlugin?.parserExecution.outputBytes ?? sourceBytes!,
+        target.supervisedFineTuning === true) : undefined;
       if (preparedPlugin && jsonl?.records !== preparedPlugin.parserExecution.outputRecords)
         throw new Error("Connected Mini selected JSON Lines receipt lost the complete prepared parser row count.");
       const csv = kind === "csv" ? checkedConnectedMiniCsvCoverage(receipt, sourceBytes!) : undefined;

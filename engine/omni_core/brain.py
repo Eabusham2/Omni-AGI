@@ -24,7 +24,7 @@ import uuid
 import wave
 import zipfile
 import zlib
-from contextlib import contextmanager, nullcontext, ExitStack
+from contextlib import closing, contextmanager, nullcontext, ExitStack
 from functools import wraps
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, Iterator, List, Mapping, Optional, Sequence, Tuple
@@ -7496,6 +7496,7 @@ class AdaptiveBrain:
     def _ingestion_v3_manifest_hashes(
         *, content_hash: str, source_bytes: int, resolved_kind: str,
         source_name_hash: str, record_count_hint: Optional[int],
+        supervised_fine_tuning: bool = False,
     ) -> Tuple[str, str]:
         """Hash the actual source identity and parser implementation contract.
 
@@ -7548,7 +7549,11 @@ class AdaptiveBrain:
             "dependencies": dependencies,
         }
         support_hashes = {}
-        for file_name in ("text_spool.py", "columnar_admission.py", "tokenizer.py"):
+        support_files = ("text_spool.py", "columnar_admission.py", "tokenizer.py")
+        if supervised_fine_tuning:
+            # A transcript cursor must never resume as an answer-only job or vice versa.
+            support_files += ("sft.py",)
+        for file_name in support_files:
             support_digest = hashlib.sha256()
             with parser_path.with_name(file_name).open("rb") as support:
                 for block in iter(lambda: support.read(1024 * 1024), b""):
@@ -7818,13 +7823,19 @@ class AdaptiveBrain:
         ):
             raise ValueError("v3 paged checkpoint expected row count is invalid")
         snapshot = checkpoint.get("sourceSnapshot")
+        sft_snapshot = (
+            checkpoint["policy"] == "encode" and checkpoint["resolvedKind"] == "jsonl"
+            and isinstance(snapshot, Mapping) and set(snapshot) == {"sftStatSha256", "size"}
+            and type(snapshot["size"]) is int and snapshot["size"] == checkpoint["sourceBytes"]
+            and cls._sha256_identifier(snapshot["sftStatSha256"])
+        )
         snapshot_base = {"device", "inode", "size", "mtimeNs"}
         sqlite_extra = {
             "sqlite%s%s" % (sidecar, suffix)
             for sidecar in ("Wal", "Shm")
             for suffix in ("Present", "Device", "Inode", "Size", "MtimeNs")
         }
-        if (
+        if not sft_snapshot and (
             not isinstance(snapshot, Mapping)
             or not snapshot_base <= set(snapshot)
             or set(snapshot) - snapshot_base not in (set(), sqlite_extra)
@@ -12709,6 +12720,7 @@ class AdaptiveBrain:
         steps: int,
         commit_stability: bool,
         training_sequence_tokens: int,
+        window_check: Optional[Callable[[], None]] = None,
     ) -> Dict[str, Any]:
         """Apply one token-weighted local step across all exact windows."""
 
@@ -12717,6 +12729,9 @@ class AdaptiveBrain:
         language_losses: List[float] = []
         target_windows = 0
         trained_parameters: Dict[int, nn.Parameter] = {}
+        ultra_learning = "_ultra_native_registry_domain" in self.decoder.__dict__
+        if ultra_learning:
+            from .ultra_native_training import native_training_batch
         from .standard_connected_learning import has_standard_learning_owners
         standard_learning = has_standard_learning_owners(self.decoder)
         if standard_learning:
@@ -12725,8 +12740,11 @@ class AdaptiveBrain:
         try:
             for _ in range(max(1, int(steps))):
                 self._ensure_optimizer_resident()
-                with (standard_regional_learning_batch(self, source_sha256=regional_source_sha256)
-                        if standard_learning else nullcontext()):
+                # Exact windows are already weighted by target count. The
+                # native owner must publish once per pair, not per window.
+                with (native_training_batch(self) if ultra_learning else nullcontext()), \
+                        (standard_regional_learning_batch(self, source_sha256=regional_source_sha256)
+                         if standard_learning else nullcontext()):
                     self._optimizer.zero_grad(set_to_none=True)
                     weighted_language_sum = 0.0
                     visited_targets = 0
@@ -12738,6 +12756,8 @@ class AdaptiveBrain:
                             training_sequence_tokens=training_sequence_tokens,
                         )
                     ):
+                        if window_check is not None:
+                            window_check()
                         ids = torch.tensor(
                             [ids_list], dtype=torch.long, device=self.device
                         )
@@ -12773,7 +12793,9 @@ class AdaptiveBrain:
                         for parameter in group["params"]
                         if parameter.grad is not None
                     )
-                    if not connected_parameters and not (standard_learning and isinstance(self._optimizer, PackedOnlyOptimizer)):
+                    if not connected_parameters and not (
+                        (standard_learning or ultra_learning) and isinstance(self._optimizer, PackedOnlyOptimizer)
+                    ):
                         raise RuntimeError(
                             "exact local dialogue produced no connected gradients"
                         )
@@ -12784,11 +12806,16 @@ class AdaptiveBrain:
                         raise RuntimeError("non-finite dialogue stability loss")
                     if stability_loss.requires_grad:
                         stability_loss.backward()
-                    self._accumulate_slow_importance(connected_parameters)
+                    if not ultra_learning:
+                        self._accumulate_slow_importance(connected_parameters)
                     torch.nn.utils.clip_grad_norm_(
                         connected_parameters, self.config.grad_clip
                     )
                     self._optimizer.step()
+                # Ultra's packed owners publish stability events on commit and
+                # forbid draining them while their deferred step is installed.
+                if ultra_learning:
+                    self._accumulate_slow_importance(connected_parameters)
                 self._maintain_neural_state_resources()
                 self.counters["training_steps"] += 1
                 language_value = weighted_language_sum / float(target_tokens)
@@ -12843,6 +12870,7 @@ class AdaptiveBrain:
         exact_response_windows: bool = False,
         exact_training_sequence_tokens: Optional[int] = None,
         exact_target_window_policy: Optional[str] = None,
+        exact_window_check: Optional[Callable[[], None]] = None,
     ) -> Dict[str, Any]:
         if getattr(self, "_mini_native_host", None) is not None:
             from .mini_dialogue_learning import optimize_dialogue_pair
@@ -12873,6 +12901,7 @@ class AdaptiveBrain:
                 training_sequence_tokens=int(
                     exact_training_sequence_tokens
                 ),
+                window_check=exact_window_check,
             )
         ids_list = self.tokenizer.dialogue(human, brain, complete=True)
         training_context_limit = min(
@@ -12964,12 +12993,14 @@ class AdaptiveBrain:
         local_exact_response_windows: bool = False,
         local_exact_training_sequence_tokens: Optional[int] = None,
         local_exact_target_window_policy: Optional[str] = None,
+        preserve_whitespace: bool = False,
+        exact_window_check: Optional[Callable[[], None]] = None,
     ) -> Dict[str, Any]:
         """Apply one typed target as an atomic slow-learning transaction."""
 
-        clean_human = human.replace("\x00", "").strip()
-        clean_response = response.replace("\x00", "").strip()
-        if not clean_human or not clean_response:
+        clean_human = human if preserve_whitespace else human.replace("\x00", "").strip()
+        clean_response = response if preserve_whitespace else response.replace("\x00", "").strip()
+        if not clean_human.strip() or not clean_response.strip() or "\x00" in clean_human or "\x00" in clean_response:
             raise ValueError("dialogue training requires non-empty human and brain text")
         if not train_local:
             return {
@@ -13003,6 +13034,7 @@ class AdaptiveBrain:
                     exact_target_window_policy=(
                         local_exact_target_window_policy
                     ),
+                    exact_window_check=exact_window_check,
                 )
                 if train_local
                 else {"deferredToStreamingBatch": True, "loss": 0.0}
@@ -23500,9 +23532,15 @@ class AdaptiveBrain:
         transaction_key: str = "",
         progress: Optional[Any] = None,
         _record_source_basename: Optional[str] = None,
+        supervised_fine_tuning: bool = False,
     ) -> Dict[str, Any]:
         if policy not in {"encode", "consolidate", "pretrain", "archive"}:
             raise ValueError("unsupported ingestion policy")
+        if type(supervised_fine_tuning) is not bool or supervised_fine_tuning and (
+            not path or text is not None or policy != "encode" or not transaction_key
+            or _record_source_basename is not None or committed_sqlite_snapshot
+        ):
+            raise ValueError("SFT requires a staged JSONL job with an explicit transaction key")
         from .ultra_inherited_imagination_observation import current_inherited_artifact_learning
         inherited_consequence = current_inherited_artifact_learning(self)
         if inherited_consequence is not None:
@@ -23522,6 +23560,9 @@ class AdaptiveBrain:
         # Capture only the stable, thread-safe resource service. Preparation
         # callbacks never inspect a model, learner, memory store or its SQLite.
         parser_resource_policy = self.resource_policy
+
+        def check_sft_input() -> None:
+            self._check_neural_learning_boundary("SFT input")
 
         def admit_dataset_parser(stage: str, ram_bytes: int, disk_bytes: int) -> None:
             status = parser_resource_policy.status(
@@ -23547,7 +23588,7 @@ class AdaptiveBrain:
 
         def capture_source_stat(
             target: Path, format_name: str
-        ) -> Dict[str, int]:
+        ) -> Dict[str, Any]:
             current = target.stat()
             snapshot = {
                 "device": int(current.st_dev),
@@ -23555,6 +23596,12 @@ class AdaptiveBrain:
                 "size": int(current.st_size),
                 "mtimeNs": int(current.st_mtime_ns),
             }
+            if supervised_fine_tuning:
+                # Native checkpoint metadata accepts only exact JSON integers.
+                # Bind all stat bits, including ns and large inodes, without
+                # rounding them or retaining a path in this source cursor.
+                encoded = json.dumps(snapshot, sort_keys=True, separators=(",", ":")).encode("ascii")
+                return {"size": snapshot["size"], "sftStatSha256": hashlib.sha256(encoded).hexdigest()}
             if format_name == "sqlite":
                 # Committed rows may live only in WAL.  Sidecar identity is a
                 # cheap between-batch mutation guard; the transactional backup
@@ -23580,7 +23627,7 @@ class AdaptiveBrain:
             return snapshot
 
         source_path: Optional[Path] = None
-        source_snapshot: Optional[Dict[str, int]] = None
+        source_snapshot: Optional[Dict[str, Any]] = None
         raw_bytes: Optional[bytes] = None
         extracted = ""
         coverage = DatasetCoverage()
@@ -23590,6 +23637,8 @@ class AdaptiveBrain:
             if not source_path.exists() or not source_path.is_file():
                 raise FileNotFoundError(str(source_path))
             resolved_kind = dataset_format(source_path, kind)
+            if supervised_fine_tuning and (resolved_kind != "jsonl" or source_path.suffix != ".jsonl"):
+                raise ValueError("SFT requires app-staged JSONL")
             source_name = name or source_path.name
             opened_stat = source_path.stat()
             source_bytes = int(opened_stat.st_size)
@@ -23639,7 +23688,10 @@ class AdaptiveBrain:
                 source_snapshot = capture_source_stat(
                     source_path, resolved_kind
                 )
-                if re.fullmatch(r"[a-f0-9]{64}", expected_hash.lower()):
+                if supervised_fine_tuning:
+                    from .sft import preflight_sft
+                    content_hash, record_count_hint = preflight_sft(source_path, parser_resource_policy, check_sft_input)
+                elif re.fullmatch(r"[a-f0-9]{64}", expected_hash.lower()):
                     # Electron just hashed the immutable manifest entry and
                     # passes that identity into this transaction. Avoid a
                     # second complete pre-training scan of 30+ GB sources; the
@@ -23761,7 +23813,8 @@ class AdaptiveBrain:
                 # v3 may not treat a caller-supplied expected hash as a fresh
                 # observation. Read the actual file before the first neural
                 # update and again at final traversal verification.
-                verify_source_snapshot(full_hash=True)
+                # SFT's strict preflight already hashed every input byte.
+                verify_source_snapshot(full_hash=not supervised_fine_tuning)
                 source_manifest_sha256, parser_manifest_sha256 = (
                     self._ingestion_v3_manifest_hashes(
                         content_hash=content_hash,
@@ -23769,6 +23822,7 @@ class AdaptiveBrain:
                         resolved_kind=resolved_kind,
                         source_name_hash=source_name_hash,
                         record_count_hint=record_count_hint,
+                        supervised_fine_tuning=supervised_fine_tuning,
                     )
                 )
             if checkpoint is not None and checkpoint.get("formatVersion") == 3:
@@ -23784,6 +23838,9 @@ class AdaptiveBrain:
                 if basic_domain_for_brain(self) is not None:
                     from .basic_ingestion_checkpoint import validate_current_basic_ingestion
                     validate_current_basic_ingestion(self)
+                elif supervised_fine_tuning and self.config.hardware_tier == "ultra-workstation":
+                    from .sft import validate_ultra_resume
+                    validate_ultra_resume(self)
                 else:
                     observed_joint = recover_joint_generation(
                         self.engine_path / "state" / "ingestion-joint",
@@ -23868,6 +23925,8 @@ class AdaptiveBrain:
                     completed_transaction = receipt
                     break
         if completed_transaction is not None:
+            if completed_transaction.get("supervisedFineTuning", False) is not supervised_fine_tuning:
+                raise ValueError("ingestion transaction cannot switch between SFT and ordinary learning")
             source_id = str(completed_transaction.get("sourceId", ""))
             completed_source = next(
                 (
@@ -24032,12 +24091,14 @@ class AdaptiveBrain:
             (
                 source
                 for source in self.training_sources
-                if source.get("content_hash") == content_hash and (inherited_consequence is None
+                if source.get("content_hash") == content_hash
+                and source.get("supervised_fine_tuning", False) is supervised_fine_tuning
+                and (inherited_consequence is None
                     or source.get("completionReceipt", {}).get("transactionId") == transaction_id)
             ),
             None,
         )
-        if duplicate is not None and not allow_replay and checkpoint is None:
+        if duplicate is not None and not supervised_fine_tuning and not allow_replay and checkpoint is None:
             return {
                 "brainId": self.brain_id,
                 "duplicate": True,
@@ -24719,7 +24780,60 @@ class AdaptiveBrain:
                 >= int(learning_schedule["checkpointRecords"])
             ):
                 commit_record_checkpoint()
-        if policy != "archive":
+
+        if supervised_fine_tuning:
+            from .sft import iter_sft_records
+            if (learning_schedule.get("formatVersion") != 3 or resumed_active_window or resumed_active_media
+                    or learning_schedule["localTypedTargetWindowPolicy"] != LOCAL_TYPED_TARGET_WINDOW_POLICY):
+                raise ValueError("SFT needs its original exact-pair schedule and record cursor")
+            # One staged row is one atomic native pair, even on compact v3.
+            # Neither a transcript nor a leased document window is an objective.
+            sequence_tokens = learning_schedule["trainingSequenceTokens"]
+            with source_path.open("rb") as stream, closing(iter_sft_records(
+                    stream, source_path.name, coverage, policy=parser_resource_policy,
+                    check=check_sft_input, expected_id=source_path.stem)) as records:
+                for record_cursor, record in enumerate(records, start=1):
+                    record_prefix_sha256 = self._record_prefix_digest(record_prefix_sha256, record_cursor, record)
+                    if record_cursor <= committed_record_cursor:
+                        if record_cursor == committed_record_cursor:
+                            restore_committed_coverage()
+                        del record
+                        continue
+                    if progress is not None:
+                        progress(record_progress_value(record_cursor),
+                                 "Fine-tuning assistant answer %s" % record_position(record_cursor),
+                                 dataset_progress_data())
+                    self._check_neural_learning_boundary("SFT pair")
+                    live_plan = self._training_resource_plan()
+                    # Exact role framing requires eight tokens. Never enlarge a
+                    # refused live context, or shrink a frozen one on recovery.
+                    if (live_plan["pauseBeforeStep"] or
+                            not 8 <= sequence_tokens <= min(self.config.max_seq_len, live_plan["windowTokens"])):
+                        raise NeuralStateResourcePause("SFT is waiting for its exact training context", {
+                            **self.resource_policy.status(), "trainingResourcePlan": live_plan,
+                            "paused": True, "recoverable": True, "resumeFromLastCheckpoint": True,
+                            "sourceRecordsSkipped": False,
+                        })
+                    pair, = record.provenance["dialoguePairs"]
+                    trained = self._apply_supervised_dialogue(
+                        pair["human"], pair["brain"], preserve_whitespace=True,
+                        local_exact_response_windows=True,
+                        local_exact_training_sequence_tokens=sequence_tokens,
+                        local_exact_target_window_policy=learning_schedule["localTypedTargetWindowPolicy"],
+                        exact_window_check=check_sft_input,
+                    )["local"]
+                    if trained["optimizer_steps"] != 1 or trained["target_tokens"] != len(pair["brain"].encode("utf-8")) + 1:
+                        raise RuntimeError("SFT did not cover exactly one answer and its final EOS")
+                    loss_total += float(trained["loss"])
+                    learned_chunks += 1
+                    streaming_gradient_records += 1
+                    streaming_gradient_optimizer_steps += trained["optimizer_steps"]
+                    del pair, record
+                    maybe_commit_record_checkpoint()
+            if (not resume_boundary_validated or record_cursor != record_count_hint or learned_chunks != record_cursor
+                    or coverage.processed_bytes != source_bytes or coverage.rejected_records):
+                raise ValueError("SFT traversal does not match its verified pairs and committed cursor")
+        elif policy != "archive":
             if source_path is not None:
                 record_stream = prepared_dataset_records(
                     source_path,
@@ -25304,6 +25418,7 @@ class AdaptiveBrain:
         )
         neural_update_events = synaptic_update_events + parameter_update_steps
         source_record: Dict[str, Any] = {
+            **({"supervised_fine_tuning": True} if supervised_fine_tuning else {}),
             "id": (
                 str(duplicate.get("id"))
                 if duplicate is not None
@@ -25416,7 +25531,7 @@ class AdaptiveBrain:
             source_record["capability_rehearsal"] = (
                 capability_rehearsal_state.to_dict()
             )
-        elif inherited_consequence is None and policy != "archive" and self._can_retain_native_action_policy():
+        elif not supervised_fine_tuning and inherited_consequence is None and policy != "archive" and self._can_retain_native_action_policy():
             # Corpus learning changes the representations feeding both action
             # heads even when those heads receive no direct gradient. Rehearse
             # the project-authored typed trajectories once after the complete
@@ -25475,6 +25590,7 @@ class AdaptiveBrain:
         if transaction_id:
             completion_receipt = {
                 "format": "omni-completed-ingestion",
+                **({"supervisedFineTuning": True} if supervised_fine_tuning else {}),
                 "formatVersion": 1,
                 "transactionId": transaction_id,
                 "contentHash": content_hash,
@@ -25577,7 +25693,7 @@ class AdaptiveBrain:
                 "optimizerSteps": source_record[
                     "streaming_gradient_optimizer_steps"
                 ],
-                "mode": source_record["neural_storage_plan"][
+                "mode": "exact-assistant-pair" if supervised_fine_tuning else source_record["neural_storage_plan"][
                     "slowGradientMode"
                 ],
                 "everyQueuedRecordContributed": True,

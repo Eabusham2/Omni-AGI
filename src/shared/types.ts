@@ -3522,6 +3522,8 @@ export interface OmniApi {
   data: {
     /** Stages detachable text for initial learning or an ordinary Learn task. */
     stageBuildText(text: string): Promise<BuildResourceSelection>;
+    /** Choose a bundled supervised set by ID, or open the desktop file picker. */
+    selectSftSets?(id?: string): Promise<BuildResourceSelection[]>;
     selectBuildResources(
       kind: BuildResourceSelection["kind"],
       selection?: import("./uploadSupport").ExperienceUploadKind

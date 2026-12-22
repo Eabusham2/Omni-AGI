@@ -354,7 +354,8 @@ export async function adoptLearningWorkspace(archive: LearningWorkspaceArchive, 
           // installation-private pending selection ID as a new file grant.
           if (source.kind === "selection") {
             source.kind = "dataset";
-            source.spec = { kind: "dataset", manifestId: source.manifestId, manifestSha256: source.spec.manifestSha256 };
+            source.spec = { kind: "dataset", manifestId: source.manifestId, manifestSha256: source.spec.manifestSha256,
+              ...(source.spec.supervisedFineTuning === true ? { supervisedFineTuning: true } : {}) };
           }
           tasks.prepare("UPDATE sources SET body=? WHERE task_id=? AND id=?").run(JSON.stringify(source), row.task_id as string, row.id as string);
         }

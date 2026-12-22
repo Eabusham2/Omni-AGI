@@ -141,6 +141,8 @@ import { shouldOfferOnboarding, recordOnboardingOutcome } from "./onboardingTuto
 import { FirstBrainGuide } from "./FirstBrainGuide";
 import { shouldOfferFirstBrainGuide, finishFirstBrainGuide } from "./firstBrainGuideState";
 import { InitialLearningMaterials } from "./InitialLearningMaterials";
+import { SftPicker } from "./SftPicker";
+import { clearSftBuildSelection } from "./sftDraft";
 import { detachBuildSource } from "./buildSourceRemoval";
 import "./universalSourcePicker.css";
 import "./streamlinedBrainControls.css";
@@ -1829,7 +1831,9 @@ function SimpleBuildWizard({
     modalities: { vision: true, image: true, audio: true, video: true },
     tools: buildAccessLevels(true)
   });
-  const selectedLocalTrainingBytes = extras.initialResources.reduce(
+  const [sftSets, setSftSets] = useState<BuildResourceSelection[]>([]);
+  const orderedResources = [...extras.initialResources, ...sftSets];
+  const selectedLocalTrainingBytes = orderedResources.reduce(
     (total, resource) =>
       total + (resource.kind === "web" ? 0 : resource.bytes ?? 0),
     0
@@ -1837,7 +1841,7 @@ function SimpleBuildWizard({
   const selectedWebResourceCount = extras.initialResources.filter(
     (resource) => resource.kind === "web"
   ).length;
-  const selectedTrainingBytes = plannedTrainingSourceBytes(extras.initialResources);
+  const selectedTrainingBytes = plannedTrainingSourceBytes(orderedResources);
   const memoryRequest = useMemo((): { request: WorkingMemoryPlanRequest | null; key: string | null; error: string } => {
     if (!detectedHardware) return { request: null, key: null, error: "" };
     try {
@@ -1867,7 +1871,7 @@ function SimpleBuildWizard({
   const currentResourcePlan = currentBuilderResourcePlan(extras.architectureChoice, memoryRequest.key, resourcePlanResult);
   const memoryPlan = currentResourcePlan.plan;
   const personalTrainingBytes = memoryPlan?.personalization?.enabled ? memoryPlan.personalization.sourceBytes : 0;
-  const initialLearningSourceCount = extras.initialResources.length + (personalTrainingBytes > 0 ? 1 : 0);
+  const initialLearningSourceCount = orderedResources.length + (personalTrainingBytes > 0 ? 1 : 0);
   const memoryPlanPending = Boolean(window.omni) && currentResourcePlan.pending;
   const memoryPlanError = hardwareError || memoryRequest.error || currentResourcePlan.error;
   // Previous estimates are presentation only: memoryPlan remains the strict
@@ -1934,7 +1938,8 @@ function SimpleBuildWizard({
         const merged = new Map(
           current.initialResources.map((resource) => [resource.id, resource])
         );
-        for (const resource of resources) merged.set(resource.id, resource);
+        // An open or abandoned SFT draft is never an ordinary build selection.
+        for (const resource of resources) if (!resource.id.startsWith("sft-")) merged.set(resource.id, resource);
         return { ...current, initialResources: [...merged.values()] };
       });
     }).catch((error: unknown) => {
@@ -2074,9 +2079,11 @@ function SimpleBuildWizard({
       await onCreate(extendedConfig, {
         ...extras,
         modalities: { vision: true, image: true, audio: true, video: true },
-        initialTraining: extras.initialResources.length > 0 || extras.personalized,
+        initialTraining: orderedResources.length > 0 || extras.personalized,
+        initialResources: orderedResources,
         personalizedSourceBytes: memoryPlan?.personalization?.sourceBytes ?? 0
       });
+      clearSftBuildSelection(sftSets, setSftSets);
     } catch (error) {
       setCreateError(conciseUiMessage(error, "This brain could not be created. Review the allocation and try again."));
     } finally {
@@ -2163,7 +2170,7 @@ function SimpleBuildWizard({
       {memoryPlanError ? <p className="builder-note builder-note--warning" role="alert">{memoryPlanError}</p> : null}
       {hardwareError ? <Button disabled={building} onClick={() => setHardwareAttempt(attempt => attempt + 1)}>Retry device detection</Button> : null}
       <BuilderResourceSummary plan={statsPlan} topology={builderTopology}
-        sourceCount={extras.initialResources.length} localBytes={selectedLocalTrainingBytes}
+        sourceCount={orderedResources.length} localBytes={selectedLocalTrainingBytes}
         webCount={selectedWebResourceCount} webReserveBytes={INITIAL_WEB_CRAWL_RESERVE_BYTES}
         formatBytes={formatBytes} placeholder={memoryPlanPlaceholder} pending={memoryPlanPending}
         previousMessage={statsArePrevious
@@ -2588,10 +2595,12 @@ function SimpleBuildWizard({
             <span>{resourceRestoreError}</span>
           </div>
         ) : null}
-        {!extras.initialResources.length ? (
+        {!orderedResources.length ? (
           <p>No data selected. Build learns tool basics, but language starts primitive. Add text data for useful conversation.</p>
         ) : null}
       </div>
+      <SftPicker phase="build" data={window.omni?.data} selections={sftSets} onConfirm={setSftSets}
+        disabled={building || sourceOperationsBusy} />
     </div>
   );
 
@@ -2653,6 +2662,7 @@ function SimpleBuildWizard({
           <div><dt>Native core</dt><dd>{initializedArchitecture ? `${initializedArchitecture.exactLogicalParameterCount.toLocaleString()} logical neural parameters · locally initialized` : currentForestArchitecture ? `${formatBytes(currentForestArchitecture.encodedStateBytes)} current regional state` : "Calculating exact architecture"}</dd></div>
           <div><dt>System access</dt><dd>{!systemAccessEnabled ? "Off" : fullAuthorityEnabled ? "Full Authority" : "On · risky actions ask"}</dd></div>
           <div><dt>First learning</dt><dd>{initialLearningSourceCount ? `Tool basics + ${initialLearningSourceCount} queued source${initialLearningSourceCount === 1 ? "" : "s"} · ${formatBytes(selectedTrainingBytes + personalTrainingBytes)} sizing input${personalTrainingBytes > 0 ? " · personal facts included" : ""}` : "Tool basics only · language starts primitive"}</dd></div>
+          {sftSets.length > 0 && <div><dt>SFT order</dt><dd>{sftSets.map(row => row.label).join(" → ")}</dd></div>}
         </dl>
       </div>
     </div>
@@ -2665,7 +2675,10 @@ function SimpleBuildWizard({
           className="builder-back"
           aria-label="Brain Library"
           disabled={building || sourceOperationsBusy}
-          onClick={onCancel}
+          onClick={() => {
+            clearSftBuildSelection(sftSets, setSftSets, window.omni?.data.discardBuildResource);
+            onCancel();
+          }}
         >
           <Icon name="arrow" size={15} /> <span>Brain Library</span>
         </button>

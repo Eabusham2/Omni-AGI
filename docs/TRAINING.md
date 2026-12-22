@@ -49,6 +49,46 @@ Reading those attachments can still become ordinary experience. Source-learning
 records, saved files and learned neural state are different things: deleting a
 source file does not undo the learning it already produced.
 
+## Supervised fine-tuning (SFT)
+
+SFT teaches the brain **how to reply** from examples. The user's prompt gives
+context; only the assistant's reply and its end marker are prediction targets.
+Use ordinary Learn for reading material without example answers.
+
+During setup, open **Choose SFT sets** under Initial learning. After setup,
+open **Training & Evolution → Apply SFT**. Both use the same picker:
+
+1. Add one or more bundled sets, download an UltraChat sample, or choose
+   **Add local files**. The bundled tool lessons illustrate actions without
+   running tools or changing permissions.
+2. Drag sets up or down or use **Up** and **Down**. Sets run from top to
+   bottom, in the order shown. Remove unwanted sets before confirming.
+3. In setup, confirm the order, then create the brain. SFT runs after your
+   regular material and before the built-in finishing lessons. Later, use
+   **Confirm & apply SFT** to start a separate task on the current brain.
+   Follow progress or resume in **Tasks**. If a set fails, later sets wait.
+
+Picking a file prepares a local copy and leaves the original alone. Canceling
+the picker does not start training. Stopping a running task does **not** undo
+updates that already finished.
+Finish an interrupted SFT task on its original installation before transferring
+the brain. A copy cannot resume that task as ordinary text learning.
+
+Use UTF-8 JSONL or NDJSON (one object per line), or a JSON object or array.
+Examples:
+
+```jsonl
+{"prompt":"What is 2 + 3?","completion":"5"}
+{"instruction":"Translate to French","input":"Good morning","output":"Bonjour"}
+{"messages":[{"role":"user","content":"Name a primary color."},{"role":"assistant","content":"Blue."}]}
+```
+
+In a conversation, each user turn and the following assistant reply form
+one pair. Opening system and developer messages are excluded. Incomplete
+pairs are rejected. The two [UltraChat 200k](https://huggingface.co/datasets/HuggingFaceH4/ultrachat_200k)
+samples (Hugging Face H4, MIT) come from the training split. The 10,000
+conversation sample includes the first 1,000, so choose one size.
+
 ## Teach from files, text or websites
 
 1. Open **Training & Evolution**.

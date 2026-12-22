@@ -6,6 +6,8 @@ import { UserQuestionPanel } from "./UserQuestionPanel";
 import { LocalTeacherPanel } from "./LocalTeacherPanel";
 import { UniversalSourcePicker } from "./UniversalSourcePicker";
 import { InitialLearningMaterials } from "./InitialLearningMaterials";
+import { SftPicker } from "./SftPicker";
+import { sftLearnRequest } from "./sftDraft";
 import type { StarterMaterialsApi } from "../../shared/starterMaterials";
 import type { LocalTeacherApi } from "../../shared/localTeacher";
 import { drainLearningTaskEvents, learningConstraints, learningSourcePercent, learningTaskStatus, mergeLearningTasks } from "./learningPresentation";
@@ -17,7 +19,7 @@ interface Props {
   api?: LearningApi;
   questions?: UserQuestionsApi;
   data?: Pick<OmniApi["data"], "preview" | "cancelPreview" | "onPreviewProgress"> &
-    Partial<Pick<OmniApi["data"], "discardBuildResource">>;
+    Partial<Pick<OmniApi["data"], "discardBuildResource" | "selectSftSets">>;
   starterMaterials?: StarterMaterialsApi;
   localTeacher?: LocalTeacherApi;
   embedded?: boolean;
@@ -167,6 +169,20 @@ function LearningWorkspaceInstance({ brainId, api, questions, data, starterMater
     } catch (failure) { if (alive.current) setError(messageOf(failure)); }
     finally { submitting.current = false; if (alive.current) setBusy(false); }
   };
+  const applySft = async (rows: BuildResourceSelection[], requestId: string): Promise<void> => {
+    if (!api || submitting.current || choosing || materialsBusy || materialRemovals.current.size) {
+      throw new Error("Wait for the current learning request to finish before applying SFT.");
+    }
+    submitting.current = true; setBusy(true); setError("");
+    try {
+      // SFT is a separate request. Never read, clear or retry the ordinary Learn draft here.
+      const saved = await api.start(sftLearnRequest(brainId, rows, requestId));
+      if (alive.current) {
+        receive(saved); setSelectedId(saved.id); setConfirmStop(false); setChangeScope(false); setSteering("");
+        requestAnimationFrame(() => { if (alive.current) taskPanel.current?.scrollIntoView({ behavior: "smooth", block: "start" }); });
+      }
+    } finally { submitting.current = false; if (alive.current) setBusy(false); }
+  };
   const removeMaterial = async (selectionId: string): Promise<void> => {
     if (busy || materialsBusy || materialRemovals.current.has(selectionId)) return;
     materialRemovals.current.add(selectionId); setRemovingMaterials(value => value + 1);
@@ -205,6 +221,8 @@ function LearningWorkspaceInstance({ brainId, api, questions, data, starterMater
     {!api ? <p role="status">Learning is available in the desktop app.</p> : null}
     <div className={embedded ? "training-evolution-layout" : "learning-workspace__body"}>
     <div className="training-evolution-main">
+    <SftPicker phase="learn" data={data} onConfirm={applySft}
+      disabled={!api || busy || choosing || materialsBusy || removingMaterials > 0} />
     <form className="surface learning-workspace__form" onSubmit={event => void start(event)}>
       <label>Text to learn<textarea rows={5} value={text} onChange={event => setText(event.target.value)} /></label>
       <div className="learning-workspace__actions">

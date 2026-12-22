@@ -10,6 +10,8 @@ import { admittedExperienceLearning } from "../src/main/admittedExperienceLearni
 import { factCheckNativeTask } from "../src/main/learningNativeTask";
 import { LearningTaskStore } from "../src/main/learningTaskStore";
 import { BuildResourceSelectionStore } from "../src/main/buildResourceSelections";
+import { DatasetManifestStore } from "../src/main/dataIngestion";
+import { cloneLearningWorkspace } from "../src/main/learningWorkspacePortability";
 import type { DatasetManifest, TrainingCoverage, IngestResult } from "../src/shared/types";
 
 const coverage = (id: string, processed = 3, complete = true): TrainingCoverage => ({ schemaVersion: 1, manifestId: id,
@@ -101,6 +103,51 @@ describe("durable ordinary learning coordination without training a model", () =
     expect(await options.selectedResources.get(original.id)).toEqual(original);
     expect(await options.selectedResources.get(String(firstReference))).toMatchObject({ state: "complete", manifestId: "manifest-0", learningTaskId: first.id });
     expect(await readFile(path, "utf8")).toBe("one physical source, independent consumers");
+  });
+
+  it("will not fine-tune the next set until the failed SFT set is resumed", async () => {
+    const selections = new BuildResourceSelectionStore(join(root, "sources.json"));
+    options.selectedResources = selections;
+    const now = new Date().toISOString();
+    const ids = ["sft-67801234-0000-4000-8012-0123456789ac", "sft-67801234-0000-4000-8012-0123456789ab"];
+    for (const id of ids) {
+      const path = join(root, id + ".jsonl");
+      await writeFile(path, id);
+      await selections.put({ id, kind: "files", label: id, itemCount: 1, paths: [path],
+        createdAt: now, updatedAt: now, state: "selected" });
+    }
+    vi.mocked(options.ingest).mockRejectedValueOnce(new Error("first set interrupted"));
+    const task = await coordinator.start({ brainId: "brain", inputs: ids.map(selectionId => ({ kind: "selection", selectionId })) });
+    const failed = await settle(task.id, "failed");
+    expect(failed.sources.map(source => source.state)).toEqual(["failed", "pending"]);
+    await coordinator.resume("brain", task.id);
+    const done = await settle(task.id, "complete");
+    expect(done.sources.map(source => source.label)).toEqual(ids.map(id => "SFT · " + id));
+    expect(vi.mocked(options.ingest).mock.calls.map(call => call[1])).toEqual(["manifest-0", "manifest-0", "manifest-1"]);
+  });
+
+  it("blocks copied SFT before ingestion and keeps the following source pending", async () => {
+    const datasets = new DatasetManifestStore(id => join(root, id));
+    options.prepare = (id, paths) => datasets.create(id, paths);
+    options.manifest = (id, manifestId) => datasets.manifest(id, manifestId);
+    const selections = new BuildResourceSelectionStore(join(root, "sources.json"));
+    options.selectedResources = selections;
+    const id = "sft-67801234-0000-4000-8012-0123456789ac", now = new Date().toISOString();
+    const path = join(root, id + ".jsonl");
+    await writeFile(path, '{"prompt":"Q","response":"A"}\n');
+    await selections.put({ id, kind: "files", label: id, itemCount: 1, paths: [path],
+      createdAt: now, updatedAt: now, state: "selected" });
+    vi.mocked(options.ingest).mockRejectedValueOnce(new Error("interrupted"));
+    const task = await coordinator.start({ brainId: "brain", inputs: [
+      { kind: "selection", selectionId: id }, { kind: "text", text: "later" }] });
+    await settle(task.id, "failed");
+    await cloneLearningWorkspace(join(root, "brain"), join(root, "copy"), "brain", "copy");
+    await coordinator.resume("copy", task.id);
+    await vi.waitFor(() => expect(coordinator.isLearning("copy")).toBe(false));
+    const copy = await coordinator.get("copy", task.id);
+    expect(copy.sources.map(source => source.state)).toEqual(["failed", "pending"]);
+    expect(copy.sources[0]).toMatchObject({ kind: "dataset", error: expect.stringMatching(/SFT.*original app/i) });
+    expect(options.ingest).toHaveBeenCalledTimes(1);
   });
 
   it("keeps jobs serialized per brain and unload waits for the source boundary without aborting it", async () => {

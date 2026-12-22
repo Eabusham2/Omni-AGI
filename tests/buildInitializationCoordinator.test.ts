@@ -191,6 +191,25 @@ describe("main-authoritative initialization recovery", () => {
     await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
   });
 
+  it("runs each ordered SFT set after ordinary sources and before the built-in tail", async () => {
+    const harness = await makeHarness();
+    roots.push(harness.root);
+    const a = "sft-01234567-0000-4000-8000-0123456789ab";
+    const b = "sft-01234567-0000-4000-8000-0123456789ac";
+    const ids = [b, "ordinary", a, "profile"];
+    for (const id of ids) await harness.selections.put({ id, kind: "files", label: id,
+      itemCount: 1, paths: [join(harness.root, id + ".jsonl")], state: "selected",
+      createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() });
+    const built = await harness.coordinator.create({ ...request(), initialResources: ids.map(selectionId =>
+      ({ kind: "selection" as const, selectionId })) });
+    expect(built.readiness.state).toBe("ready");
+    expect(harness.service.previewDataset.mock.calls.map(call => call[1])).toEqual(
+      ["ordinary", "profile", b, a].map(id => [join(harness.root, id + ".jsonl")]));
+    expect(harness.service.ingestManifest.mock.calls.map(call => call[2])).toEqual(["pretrain", "pretrain", "encode", "encode"]);
+    expect(harness.service.teachInitialNativeCurriculumReplay.mock.invocationCallOrder[0]).toBeGreaterThan(
+      harness.service.ingestManifest.mock.invocationCallOrder.at(-1)!);
+  });
+
   it("reports shared-worker ownership from the first create edge until handoff", async () => {
     const harness = await makeHarness();
     roots.push(harness.root);

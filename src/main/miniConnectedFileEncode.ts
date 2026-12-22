@@ -178,8 +178,8 @@ export interface ConnectedMiniJsonlReceipt extends ConnectedMiniTextReceipt {
   readonly targetTokens: number;
 }
 
-export function checkedConnectedMiniJsonlCoverage(value: Record<string, unknown>, bytes: number): ConnectedMiniJsonlReceipt {
-  return checkedConnectedMiniDialogueCoverage(value, bytes, "JSON Lines");
+export function checkedConnectedMiniJsonlCoverage(value: Record<string, unknown>, bytes: number, sft = false): ConnectedMiniJsonlReceipt {
+  return checkedConnectedMiniDialogueCoverage(value, bytes, "JSON Lines", sft);
 }
 
 export function checkedConnectedMiniParquetCoverage(value: Record<string, unknown>, bytes: number): ConnectedMiniJsonlReceipt {
@@ -210,7 +210,7 @@ function checkedConnectedMiniLiteralCoverage(value: Record<string, unknown>, byt
 }
 
 function checkedConnectedMiniDialogueCoverage(value: Record<string, unknown>, bytes: number,
-  label: "JSON Lines" | "Parquet" | "Arrow IPC"): ConnectedMiniJsonlReceipt {
+  label: "JSON Lines" | "Parquet" | "Arrow IPC", sft = false): ConnectedMiniJsonlReceipt {
   const { records, windows, normalizedBytes, dialogueRecords, dialoguePairs, targetWindows, targetTokens } = value;
   const count = (n: unknown): n is number => typeof n === "number" && Number.isSafeInteger(n) && n >= 0;
   // Columnar frames and decoded rows are validated by the original Worker.
@@ -218,7 +218,8 @@ function checkedConnectedMiniDialogueCoverage(value: Record<string, unknown>, by
   if (!count(bytes) || bytes < (label === "Parquet" ? 12 : label === "Arrow IPC" ? 8 : 1) || value.sourceBytes !== bytes || !count(records) || records < 1 ||
       !count(normalizedBytes) || normalizedBytes < records ||
       (label === "JSON Lines" && (records > bytes || BigInt(normalizedBytes) > 16n * (BigInt(bytes) + BigInt(records)))) ||
-      !count(windows) || windows < records || BigInt(windows) > BigInt(normalizedBytes) + 2n * BigInt(records) ||
+      !count(windows) || (sft ? windows !== 0 || dialogueRecords !== records || dialoguePairs !== records : windows < records) ||
+      BigInt(windows) > BigInt(normalizedBytes) + 2n * BigInt(records) ||
       !count(dialogueRecords) || dialogueRecords > records || !count(dialoguePairs) ||
       !count(targetWindows) || !count(targetTokens) || targetWindows < dialoguePairs || targetTokens < targetWindows ||
       !Number.isSafeInteger(windows + dialoguePairs) ||
