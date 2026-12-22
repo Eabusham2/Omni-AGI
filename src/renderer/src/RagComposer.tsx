@@ -16,9 +16,9 @@ export function RagComposer(props: Props) {
   const api = window.omni;
   if (!api?.rag) return null;
   return <>
-    <button type="button" className="universal-source-picker__trigger" disabled={props.disabled}
+    <button type="button" className="universal-source-picker__trigger rag-trigger" disabled={props.disabled}
       aria-label="RAG" aria-haspopup="dialog" title="Find references in your folder, an online page or web search"
-      onClick={() => setOpen(true)}><Icon name="search" size={16} /><span>RAG</span></button>
+      onClick={() => setOpen(true)}>RAG</button>
     {open && createPortal(<RagDialog {...props} api={api} close={() => setOpen(false)} />, document.body)}
   </>;
 }

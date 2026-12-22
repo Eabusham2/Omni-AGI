@@ -16,4 +16,8 @@
 .rag-dialog .rag-hit label { grid-template-columns: auto minmax(0, 1fr); align-items: start; cursor: pointer; }
 .rag-hit:has(:checked) { border-color: var(--teal); }
 .rag-hit strong { display: block; margin-bottom: 4px; }
-.composer__bottom .composer__source-actions:has([aria-label="RAG"]) { flex-shrink: 1; flex-wrap: wrap; }
+.composer__bottom .composer__source-actions:has(.rag-trigger) { flex-shrink: 1; flex-wrap: wrap; }
+.composer__bottom .composer__source-actions .rag-trigger {
+  box-sizing: border-box; flex: none; width: 32px; height: 32px; min-width: 32px; padding: 0;
+  font-size: 11px; font-weight: 600; line-height: 1; letter-spacing: 0;
+}
