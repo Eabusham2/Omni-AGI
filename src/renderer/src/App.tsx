@@ -779,6 +779,20 @@ function AppearanceMenu({
   const [selectedProfileId, setSelectedProfileId] = useState("");
   const [notificationBusy, setNotificationBusy] = useState(false);
   const [accelerationBusy, setAccelerationBusy] = useState(false);
+  const [cudaStatus, setCudaStatus] = useState<string>();
+  useEffect(() => {
+    const read = window.omni?.appSettings?.cudaStatus;
+    if (!open || !read || !accelerationEnabled) { setCudaStatus(undefined); return; }
+    let active = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const refresh = () => void read().then(value => {
+      if (!active) return;
+      setCudaStatus(value);
+      if (value?.includes("…") || value?.includes("%")) timer = setTimeout(refresh, 1500);
+    }).catch(() => { if (active) setCudaStatus(undefined); });
+    refresh();
+    return () => { active = false; clearTimeout(timer); };
+  }, [open, accelerationEnabled]);
   const container = useRef<HTMLDivElement>(null);
   const panel = useRef<HTMLElement>(null);
   const activePack = activeAppearancePack(preferences);
@@ -940,6 +954,7 @@ function AppearanceMenu({
             </button>
           </fieldset>
 
+          {cudaStatus ? <small role="status" className="appearance-fieldset">{cudaStatus}</small> : null}
           <fieldset className="appearance-fieldset appearance-profiles">
             <legend>
               <span>Profiles</span>

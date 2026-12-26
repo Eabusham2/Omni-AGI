@@ -8,7 +8,12 @@ export function registerAppSettingsIpc(deps: {
   requireTrustedSender(event: IpcMainInvokeEvent): void;
   service: Pick<AppSettingsStore, "get" | "initializeLegacy" | "update" | "onChanged">;
   broadcast?(snapshot: AppSettingsSnapshot): void;
+  cudaStatus?(): string | undefined;
 }): () => void {
+  if (deps.cudaStatus) deps.ipc.handle(IPC.appSettings.cudaStatus, event => {
+    deps.requireTrustedSender(event);
+    return deps.cudaStatus!();
+  });
   deps.ipc.handle(IPC.appSettings.get, (event, ...args: unknown[]) => {
     deps.requireTrustedSender(event);
     if (args.length) throw new Error("Interface settings inspection takes no arguments.");
@@ -26,6 +31,7 @@ export function registerAppSettingsIpc(deps: {
   });
   const stop = deps.broadcast ? deps.service.onChanged(snapshot => deps.broadcast?.(snapshot)) : undefined;
   return () => {
+    if (deps.cudaStatus) deps.ipc.removeHandler(IPC.appSettings.cudaStatus);
     stop?.();
     for (const channel of [IPC.appSettings.get, IPC.appSettings.initializeLegacy, IPC.appSettings.update]) deps.ipc.removeHandler(channel);
   };

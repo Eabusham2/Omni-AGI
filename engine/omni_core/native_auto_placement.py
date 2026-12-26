@@ -36,6 +36,83 @@ def _canonical(value):
     return "cpu" if name == "cpu:0" else "mps" if name == "mps:0" else name
 
 
+def projection_allocations(manager, topology):
+    """A CPU-home CUDA upgrade cannot opt other interfaces into arithmetic."""
+    resolve = getattr(manager, "effective_allocations", None)
+    choices = (resolve(observed_topology=topology) if callable(resolve)
+               else manager.settings.get("allocations", ()))
+    targets = getattr(manager, "_cooperative_cuda_targets", None)
+    if targets is None:
+        return choices
+    available = {row["id"] for row in topology["devices"] if row.get("backend") == "cuda"
+                 and (row["id"], row.get("executionDevice"), row.get("memoryGroupId")) in targets}
+    return [choice for choice in choices if choice["deviceId"] in available]
+
+
+def _enable_granted_cuda(policy, torch_module):
+    """Legacy desktop builds saved CPU as home even under RCC Auto.
+
+    Keep the original checkpoint, RAM and spill settings. A measured CUDA
+    projection is a candidate only for a current, Main-owned worker. Actual
+    staging still rechecks the full grant and original numerical contract.
+    """
+    owner = getattr(policy, "_trusted_memory_actor", None)
+    if (not owner or owner != policy.shared_resource_owner_id
+            or not getattr(torch_module.version, "cuda", None)):
+        return False
+    policy._cooperative_cuda_probe_pending = True
+    if not acceleration_enabled():
+        return False
+    try:
+        grants = {(row["device_id"], row["execution_device"], row["memory_group_id"])
+                  for row in policy.shared_ledger.process_device_grants(owner)
+                  if row["ceiling"] > 0 and row["execution_device"].startswith("cuda:")}
+        if not grants or not torch_module.cuda.is_available():
+            return False
+        from .device_resources import DeviceResourceManager, device_tensor_transport_supported
+        manager = policy.device_resources
+        if manager is None:
+            # Missing desktop settings means the same default automatic GPU
+            # selection used by Main, never a new grant or a stored preference.
+            manager = DeviceResourceManager({"version": 1, "allocations": [], "allowStorageSpill": True,
+                "autoIncreaseStorage": False, "storageDirectories": []}, policy=policy, torch_module=torch_module)
+        topology = manager.topology()
+        selected = {row["deviceId"] for row in manager.effective_allocations(observed_topology=topology)
+                    if row["enabled"]}
+        targets = grants.intersection((row["id"], row["executionDevice"], row["memoryGroupId"])
+            for row in topology["devices"] if row["id"] in selected and row.get("backend") == "cuda"
+            and device_tensor_transport_supported(row))
+    except InterruptedError:
+        raise
+    except (AttributeError, OSError, RuntimeError, TypeError, ValueError):
+        return False
+    if not targets:
+        return False
+    manager._cooperative_cuda_targets = frozenset(targets)
+    if policy.device_resources is None:
+        manager._projection_only_settings = True
+        policy.device_resources = manager
+    policy._cooperative_cuda_probe_pending = False
+    return True
+
+
+def configure_projection_routing(brain, torch_module):
+    """Apply once per owned policy, including cold Basic and merged Basic."""
+    policy, config = brain.resource_policy, brain.config
+    settings = config.device_resource_settings
+    auto = _canonical(config.device) == "auto"
+    basic = getattr(brain, "_cooperative_basic_owner", False)
+    standard = getattr(brain, "_cooperative_standard_owner", False)
+    ultra = getattr(brain, "_cooperative_ultra_owner", False)
+    enabled = bool((basic or standard or ultra)
+        and not ((settings or {}).get("regionalExecution") or {}).get("enabled")
+        and ((auto and settings is not None) or
+             ((auto or _canonical(config.device) == "cpu") and _enable_granted_cuda(policy, torch_module))))
+    policy._cooperative_basic_projection_auto = basic and enabled
+    policy._cooperative_projection_auto = standard and enabled
+    policy._cooperative_ultra_projection_auto = ultra and enabled
+
+
 def _rate(value, scope):
     if not isinstance(value, Mapping) or value.get("scope") != scope:
         return None
@@ -305,6 +382,8 @@ def select_native_auto_placement(config, policy, *, current_device="cpu", basic=
     """Actual constructor/quiescent consumer; no model execution or conversion."""
     requested = getattr(config, "device", "auto")
     settings = getattr(policy, "device_resources", None)
+    if getattr(settings, "_projection_only_settings", False):
+        settings = None  # Implicit CUDA grants cannot move the model home.
     if _canonical(requested) == "auto" and not manual_regional and not acceleration_enabled():
         retire_native_auto_placement_probe(policy)
         result = choose_measured_native_placement(None, (), current_device=current_device, requested_device=requested, basic=basic)

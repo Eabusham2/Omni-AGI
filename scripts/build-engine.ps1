@@ -126,6 +126,7 @@ Write-Host "Checking frozen Windows stdio transport (no neural runtime)."
   --add-data "$(Join-Path $RepoRoot 'engine\omni_core\kernels');omni_core/kernels" `
   --add-data "$(Join-Path $RepoRoot 'engine\omni_core\metal_compile_mode.py');omni_core" `
   --add-data "$(Join-Path $RepoRoot 'engine\cache_auth_bootstrap.py');." `
+  --add-data "$(Join-Path $RepoRoot 'engine\cuda-torch-wheels.json');." `
   --add-data "$(Join-Path $RepoRoot 'engine\omni_core\persistent_cache_auth.py');omni_core" `
   --add-data "$(Join-Path $RepoRoot 'engine\omni_core\authenticated_prefix_index.py');omni_core" `
   --add-data "$(Join-Path $RepoRoot 'engine\omni_core\ultra_workstation_readiness.json');omni_core" `
@@ -187,6 +188,9 @@ $Executable = Join-Path $DistRoot "omni-engine\\omni-engine.exe"
 if (-not (Test-Path $Executable)) {
   throw "Engine packaging completed without producing $Executable"
 }
+
+& $Executable --check-cuda-package
+if ($LASTEXITCODE -ne 0) { throw "Packaged CUDA PyTorch setup is missing or invalid." }
 
 # Retain only the distributable. The PyInstaller analysis cache is
 # reproducible and can otherwise exhaust the 14 GB native runner while

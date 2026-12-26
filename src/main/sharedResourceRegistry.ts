@@ -660,6 +660,7 @@ export class SharedResourceRegistry {
   private readonly agentScopeAdmissions = new WeakMap<AgentParentOutputScope, AgentScopeAdmission>();
   private readonly issuedRuntimeSelections = new Map<string, { selection: SharedRamSelection; row: ActiveRuntimeRamDeclaration; previous?: ActiveRuntimeRamDeclaration }>();
   private readonly miniChatDeviceGrants = new Map<string, { ram: ActiveRuntimeRamDeclaration; devices: readonly ActiveRuntimeDeviceDeclaration[] }>();
+  private readonly miniTrainingCandidates = new WeakMap<SharedRamSelection, Readonly<RuntimeDeviceDeclaration>>();
   private readonly pendingOutputRamReviews = new Set<ChatOutputRamReview>();
   private readonly hostResultStorageOwners = new WeakMap<ChatOutputReceiveSource, HostResultStorageLease>();
   private readonly hostResultStorageRetirements = new Set<HostResultStorageLease>();
@@ -869,6 +870,22 @@ export class SharedResourceRegistry {
       throw new Error("Connected Mini CUDA Chat requires its reviewed NVIDIA UUID, execution ordinal and physical memory group.");
     }
     return this.issueMiniChatDeviceGrant(selection, declaration, "CUDA", regionalScope);
+  }
+
+  /** Remember a measured candidate, not a standing lease. Publication is
+   * deferred until the matching training request owns the exact worker. */
+  prepareMiniCudaTraining(selection: SharedRamSelection, device: RuntimeDeviceDeclaration): void {
+    if (selection.owner && !device.sharedWithRam && this.issuedRuntimeSelections.get(selection.owner)?.selection === selection)
+      this.miniTrainingCandidates.set(selection, Object.freeze({ ...device }));
+  }
+
+  issueMiniCudaTrainingGrant(brainId: string): MiniCudaChatGrant | undefined {
+    const selection = this.issuedRuntimeSelections.get(brainId)?.selection;
+    const device = selection && this.miniTrainingCandidates.get(selection);
+    if (!selection || !device) return undefined;
+    // Same physical exclusion, current epoch checks, and terminal retirement
+    // as Chat. No simultaneous Chat and learner windows for the same owner.
+    return this.issueMiniCudaChatGrant(selection, device);
   }
 
   /** Borrow the original selection object; never turn a budget snapshot into an issued grant. */

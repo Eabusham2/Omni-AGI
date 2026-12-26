@@ -105,15 +105,20 @@ def _paths(state):
     return (state.primary,) if state.residual is None else (state.primary, state.residual)
 
 
-def _qat_gather(path, ids, *, embedding):
+def _qat_gather(path, ids, *, embedding, payer=None):
     scale, sign = _fake_quantized_scale, _smooth_sign
     latent = scale(path.l)
+    def contract(selected, signs):
+        if payer is not None and acceleration_enabled() and torch.version.cuda and not torch.version.hip:
+            from .mini_cuda_learning import qat_signed_product
+            return qat_signed_product(payer, selected * latent, signs, latent=latent)
+        return (selected * latent) @ signs
     if embedding:
         selected = sign(path.u.index_select(0, ids), 100.)
-        return (((selected * latent) @ sign(path.v, 100.)) * scale(path.g)
+        return (contract(selected, sign(path.v, 100.)) * scale(path.g)
                 * scale(path.h.index_select(0, ids)).unsqueeze(-1))
     selected = sign(path.v.index_select(1, ids), 100.)
-    return (((selected.T * latent) @ sign(path.u, 100.).T) * scale(path.h)
+    return (contract(selected.T, sign(path.u, 100.).T) * scale(path.h)
             * scale(path.g.index_select(0, ids)).unsqueeze(-1))
 
 
@@ -203,9 +208,9 @@ class _MiniTable(torch.nn.Module):
             work = size + samples * (2 + sum(self.owner.layout.ranks))
             with self._qat_read(binding, work, "Mini QAT table lookup") as (state, lease):
                 flat = _checked_ids(ids, self.entries)
-                values = _qat_gather(state.primary, flat, embedding=embedding)
+                values = _qat_gather(state.primary, flat, embedding=embedding, payer=self._pager.shared_resource_policy)
                 if state.residual is not None:
-                    values = values + _qat_gather(state.residual, flat, embedding=embedding)
+                    values = values + _qat_gather(state.residual, flat, embedding=embedding, payer=self._pager.shared_resource_policy)
                 if padding is not None:
                     values = values.masked_fill(flat.eq(padding).unsqueeze(-1), 0.)
                 _finite(values)

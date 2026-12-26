@@ -173,7 +173,7 @@ def _native_contraction(projection, kernel):
     return apply
 
 
-def _qat_contraction(state):
+def _qat_contraction(state, payer=None):
     paths = []
     for path in (state.primary, state.residual):
         if path is not None:
@@ -184,7 +184,12 @@ def _qat_contraction(state):
         rows = slice(first, stop)
         result = None
         for h, g, latent, u, v in paths:
-            contribution = ((((patches * g) @ v.T) * latent) @ u[rows].T) * h[rows]
+            if payer is not None and torch.version.cuda and not torch.version.hip and acceleration_enabled():
+                from .mini_cuda_learning import qat_signed_product
+                inner = qat_signed_product(payer, patches * g, v.T)
+                contribution = qat_signed_product(payer, inner * latent, u[rows].T) * h[rows]
+            else:
+                contribution = ((((patches * g) @ v.T) * latent) @ u[rows].T) * h[rows]
             result = contribution if result is None else result + contribution
         return result
 
@@ -299,7 +304,7 @@ class MiniNativeConvolution(torch.nn.Module):
 
                     bias = mini_qat_vector(bias_state)
                 with torch.autocast(device_type="cpu", enabled=False):
-                    return _apply_geometry(activity, geometry, _qat_contraction(factors), bias, block, learning=True)
+                    return _apply_geometry(activity, geometry, _qat_contraction(factors, policy), bias, block, learning=True)
         kernel, extra = None, 0
         if acceleration_enabled() and self.groups == 1 and geometry.batch:
             layout = self.owner.layout

@@ -42,6 +42,7 @@ export interface SdkCommandOptions {
   signal?: AbortSignal;
   environment: NodeJS.ProcessEnv;
   timeoutMs: number;
+  onOutput?: (chunk: string) => void;
 }
 export type SdkCommandRunner = (command: string, args: string[], options: SdkCommandOptions) => Promise<string>;
 export interface AcceleratorSdkProvisionerOptions {
@@ -173,6 +174,7 @@ export const runSdkCommand: SdkCommandRunner = async (command, args, options) =>
     options.signal?.addEventListener("abort", onAbort, { once: true });
     if (options.signal?.aborted) onAbort();
     child.stdout.on("data", (chunk: Buffer) => {
+      options.onOutput?.(chunk.toString("utf8"));
       stdout += chunk.toString("utf8");
       if (Buffer.byteLength(stdout) > 16 * 1024 * 1024) stop(new Error("Accelerator SDK command output exceeded its safe bound."));
     });

@@ -213,6 +213,7 @@ const api: OmniApi = {
     }
   } } : {}),
   appSettings: {
+    ...(!hostedRenderer ? { cudaStatus: () => invoke<string | undefined>(IPC.appSettings.cudaStatus) } : {}),
     get: () => invoke(IPC.appSettings.get),
     initializeLegacy: seed => invoke(IPC.appSettings.initializeLegacy, seed),
     update: request => invoke(IPC.appSettings.update, request),

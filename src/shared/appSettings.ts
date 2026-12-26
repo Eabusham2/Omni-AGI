@@ -33,6 +33,7 @@ export interface AppSettingsPatch {
 export interface AppSettingsUpdateRequest { expectedRevision: number; patch: AppSettingsPatch; requestId: string }
 export interface AppSettingsDomainChange { brainId?: string; operation: string; scope: "brain" | "installation"; sequence: number }
 export interface AppSettingsApi {
+  cudaStatus?(): Promise<string | undefined>;
   get(): Promise<AppSettingsSnapshot>;
   /** One-time legacy import, never an overwrite of initialized Main settings. */
   initializeLegacy(seed: AppSettingsSeed): Promise<AppSettingsSnapshot>;

@@ -13,6 +13,38 @@ export function isMiniCudaPhysicalDevice(device: unknown): device is string {
   return typeof device === "string" && PHYSICAL_CUDA.test(device);
 }
 
+/** Only the CUDA Torch runtime exposes a byte transport. A direct Mini Chat
+ * sidecar alone cannot authorize training, or supply tensor storage to other tiers. */
+export function planTorchCudaOperations(topology: DeviceResourceTopology, ramBudget: number,
+  mini: boolean, settings?: DeviceResourceSettings): readonly RuntimeDeviceDeclaration[] {
+  if (topology.measurementRequested || !Number.isSafeInteger(ramBudget) || ramBudget < 1) return [];
+  const devices = topology.devices.filter(device => !device.miniCudaDirect && !device.miniRocmProjection &&
+    device.backend === "cuda" && device.kind === "gpu" && device.unifiedMemory === false &&
+    isMiniCudaPhysicalDevice(device.id) && device.memoryGroupId === device.id &&
+    isMiniCudaExecutionDevice(device.executionDevice) && device.allocatorLimitSupported === true &&
+    deviceTensorTransportSupported(device) && !/\b(?:ROCm|AMD|HIP)\b/i.test(device.label));
+  if (!devices.length) return [];
+  if (mini) {
+    const selected = planMiniCudaChatDevice(topology, settings, ramBudget);
+    return selected && devices.some(device => device.id === selected.deviceId) ? [selected] : [];
+  }
+  // The ordinary RCC planner owns explicit non-Mini selections. For apps
+  // with no saved device preferences apply exactly its default percentages.
+  if (settings !== undefined) return [];
+  const budgets = planDeviceResources(topology, {
+    version: 1, allocations: [], allowStorageSpill: false, autoIncreaseStorage: false, storageDirectories: []
+  }, { modelBytes: 0, fixedRuntimeBytes: 0, contextBytesPerToken: 1,
+    requestedContextTokens: 0, systemRamBudgetBytes: ramBudget, diskReserveBytes: 0 }).budgets;
+  return devices.flatMap(device => {
+    const budget = budgets.find(row => row.deviceId === device.id && row.enabled);
+    const ceilingBytes = Math.min(budget?.ceilingBytes ?? 0, device.availableBytes!);
+    return ceilingBytes > MODULE_INITIALIZATION_BYTES ? [{
+      deviceId: device.id, executionDevice: device.executionDevice!, memoryGroupId: device.memoryGroupId,
+      sharedWithRam: false, ceilingBytes
+    }] : [];
+  });
+}
+
 export function isMiniTransientProjectionDevice(device: unknown): device is string {
   return isMiniRegionalProjectionDeviceId(device);
 }

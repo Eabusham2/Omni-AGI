@@ -32,6 +32,16 @@ WORKER_DIR = Path(__file__).resolve().parent
 if str(WORKER_DIR) not in sys.path:
     sys.path.insert(0, str(WORKER_DIR))
 
+if __name__ == "__main__" and sys.argv[1:2] == ["--prepare-cuda-torch"] and len(sys.argv) == 3:
+    from cuda_torch_runtime import setup_main
+    raise SystemExit(setup_main(sys.argv[2]))
+
+if __name__ == "__main__" and sys.argv[1:] == ["--check-cuda-package"]:
+    from cuda_torch_runtime import plan
+    target, recipe = plan()
+    print(json.dumps({"target": target, "torch": recipe["torch"], "wheels": len(recipe["wheels"])}))
+    raise SystemExit(0)
+
 # The packaged executable hosts the small stdlib-only OS adapter without
 # importing/allocating the neural runtime. It has its own two-phase protocol.
 if __name__ == "__main__" and sys.argv[1:] == ["--process-memory-helper"]:
@@ -68,6 +78,10 @@ if _MINI_REBIND_STAGE_LAUNCH:
     # even when the normal app's neural launch has configured an SDK.
     os.environ["TORCH_DEVICE_BACKEND_AUTOLOAD"] = "0"
 else:
+    if __name__ == "__main__" and sys.argv[1:2] == ["--use-cuda-torch"] and len(sys.argv) == 3:
+        from cuda_torch_runtime import activate
+        activate(Path(sys.argv[2]))
+        del sys.argv[1:]
     from accelerator_bootstrap import configure_accelerator_backend
     _ACCELERATOR_BOOTSTRAP = configure_accelerator_backend()
 
@@ -2441,7 +2455,11 @@ class Worker(WorkerLifecycle, WorkerMcpSampling, WorkerAppObservation, WorkerSpa
             packed_cpu = False
             kernel_error = str(error)
         mini_cuda_chat = mini_solo_cuda_chat = False
-        if self.worker_role == "neural" and packed_cpu and cuda:
+        # CPU Torch can still expose the verified direct Mini library, notably
+        # on shared-memory Spark. This is not a Torch CUDA capability: Main
+        # still checks the measured physical device and WDDM/RAM budget.
+        direct_mini = sys.platform in ("linux", "win32") and not torch.version.cuda and not torch.version.hip
+        if self.worker_role == "neural" and packed_cpu and (cuda or direct_mini):
             try:
                 from omni_core.mini_connected_cuda_acceleration import mini_connected_cuda_chat_available
                 mini_cuda_chat = mini_connected_cuda_chat_available() is True

@@ -175,6 +175,31 @@ it("preserves a packaged health resource pause instead of masking it with unrela
 });
 
 describe("installation Acceleration policy", () => {
+  it("leases and releases Mini CUDA only on enabled owned learner dispatch", async () => {
+    const worker = new FakeWorker(), settle = vi.fn(() => true), issue = vi.fn(() => ({ settle }));
+    let enabled = false;
+    const supervisor = new EngineSupervisor({ appPath: process.cwd(), memoryOwnerMode: "brain-worker-family",
+      memoryOwnerBrainId: "mini", readAccelerationEnabled: async () => enabled, issueMiniCudaTraining: issue });
+    const transport = supervisor as unknown as { child: FakeWorker; activeRequest: object; miniSoloCudaChatReadyWorkers: WeakSet<FakeWorker>;
+      rawRequest(method: string, params: Record<string, unknown>, timeout: number): Promise<unknown>; consumeLine(line: string): void };
+    transport.child = worker;
+    transport.miniSoloCudaChatReadyWorkers.add(worker);
+    const send = async (method: string, sequence: number) => {
+      transport.activeRequest = { method, brainId: "mini", dispatched: true };
+      const response = transport.rawRequest(method, { brainId: "mini", storagePath: process.cwd() }, 3000);
+      await vi.waitFor(() => expect(worker.stdin.write).toHaveBeenCalledTimes(sequence));
+      const request = JSON.parse(String(worker.stdin.write.mock.calls[sequence - 1]?.[0]));
+      transport.consumeLine(JSON.stringify({ jsonrpc: "2.0", id: request.id, result: true }));
+      await expect(response).resolves.toBe(true);
+    };
+    await send("train", 1);
+    enabled = true;
+    await send("load", 2);
+    expect(issue).not.toHaveBeenCalled();
+    await send("ingest", 3);
+    expect(issue).toHaveBeenCalledExactlyOnceWith("mini", process.cwd());
+    expect(settle).toHaveBeenCalledExactlyOnceWith("terminal");
+  });
   it("uses the latest trusted choice for new work without putting it in brain parameters or Stop controls", async () => {
     const worker = new FakeWorker();
     let enabled = false;

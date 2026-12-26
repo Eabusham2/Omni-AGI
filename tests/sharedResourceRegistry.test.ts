@@ -33,6 +33,21 @@ afterEach(async () => {
 });
 
 describe("main-owned shared resource declarations", () => {
+  it("borrows a CUDA training window only for the current Mini RAM epoch and retires it at terminal", async () => {
+    const { registry, path } = await fixture(), db = new DatabaseSync(path); connections.push(db);
+    const selection = registry.selectActiveRuntime("mini", GIB, GIB);
+    const id = "cuda:GPU-00000000-0000-0000-0000-00000000000a";
+    const gpu = { deviceId: id, executionDevice: "cuda:0", memoryGroupId: id, ceilingBytes: GIB, sharedWithRam: false };
+    registry.prepareMiniCudaTraining(selection, gpu);
+    expect(db.prepare("SELECT * FROM active_runtime_devices").all()).toEqual([]);
+    const grant = registry.issueMiniCudaTrainingGrant("mini")!;
+    expect(db.prepare("SELECT * FROM active_runtime_devices").get()).toMatchObject({ owner: "mini", device_id: id, epoch: selection.epoch });
+    expect(() => registry.issueMiniCudaChatGrant(selection, gpu)).toThrow();
+    expect(grant.settle("terminal")).toBe(true);
+    expect(db.prepare("SELECT * FROM active_runtime_devices").all()).toEqual([]);
+    registry.selectActiveRuntime("mini", GIB, GIB);
+    expect(registry.issueMiniCudaTrainingGrant("mini")).toBeUndefined();
+  });
   it("issues and retires Mini graph and Vulkan projection grants without enabling general device placement", async () => {
     const { registry, path } = await fixture();
     const selection = registry.selectActiveRuntime("mini", GIB, GIB);

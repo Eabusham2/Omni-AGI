@@ -50,7 +50,8 @@ import { OsWorkLeaseService } from "./osWorkLeaseService";
 import { retirePortableWorkspaceAuthority } from "./portableWorkspaceAuthority";
 import { portableSavedDataReadOwned } from "./portableWorkspaceReadScope";
 import { BrainService, RuntimeJobManager, safeFetch, assertSafeRemoteUrl } from "./brainService";
-import { EngineSupervisor } from "./engineSupervisor";
+import { EngineSupervisor, packagedEnginePath } from "./engineSupervisor";
+import { CudaTorchRuntime, cudaRuntimeCandidate } from "./cudaTorchRuntime";
 import { EngineSupervisorPool } from "./engineSupervisorPool";
 import { installWorkspaceTabsMenu } from "./workspaceTabsMenu";
 import { installStudioBackNavigation } from "./studioBackNavigation";
@@ -999,10 +1000,20 @@ async function bootstrap(): Promise<void> {
     pythonCommands: [process.env.OMNI_PYTHON, process.env.OMNI_AGI_PYTHON, "python3", "python"].filter((command): command is string => Boolean(command)),
     onProgress: progress => engine?.emit("accelerator-sdk-progress", progress)
   });
+  const cudaTorch = app.isPackaged && cudaRuntimeCandidate(process.platform, process.arch, process.env)
+    ? new CudaTorchRuntime(packagedEnginePath(process.resourcesPath), join(deviceDataRoot, "cuda-torch")) : undefined;
+  if (cudaTorch) {
+    cudaTorch.setEnabled(await interfaceSettings.accelerationEnabled().catch(() => false));
+    const unsubscribe = interfaceSettings.onChanged(snapshot => cudaTorch.setEnabled(snapshot.accelerationEnabled !== false));
+    app.once("before-quit", () => { unsubscribe(); cudaTorch.setEnabled(false); });
+  }
   engine = new EngineSupervisorPool({
+    ...(cudaTorch ? { cudaTorchRoot: () => cudaTorch.forLaunch() } : {}),
     appPath,
     resourcesPath: process.resourcesPath,
     readAccelerationEnabled: () => interfaceSettings.accelerationEnabled(),
+    issueMiniCudaTraining: (id, storage) => storage === repository.brainDirectory(id)
+      ? registry.issueMiniCudaTrainingGrant(id) : undefined,
     sharedResourceLedgerPath: registry.ledgerPath,
     memoryOwnerSession: registry.inventorySession,
     videoRuntimeCacheRoot,
@@ -3659,6 +3670,7 @@ async function bootstrap(): Promise<void> {
     }
   };
   disposeAppSettingsIpc = registerAppSettingsIpc({ ipc: ipcMain, requireTrustedSender, service: interfaceSettings,
+    cudaStatus: () => cudaTorch?.status(),
     broadcast: snapshot => publishSettings(IPC.appSettings.changed, snapshot) });
   disposeSettingsEvents = settings.onChanged(event => publishSettings(IPC.appSettings.domainChanged, event));
   await pluginApplicationRuntime.initialize();

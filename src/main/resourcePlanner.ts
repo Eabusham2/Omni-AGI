@@ -22,7 +22,7 @@ import { makeMiniNativeArchitecture, MINI_FRESH_HARDWARE_TIER, miniRuntimeProfil
   validateMiniNativeArchitectureDescriptor } from "./miniNativeArchitecture";
 import { isMiniBpwPreset, miniBpwForArchitecture } from "../shared/miniBpw";
 import type { MiniConnectedRccMeasurement, SavedMiniConnectedRuntimePlan } from "./miniConnectedRuntimePlan";
-import { hasInvalidMiniProjectionPreferences, matchesMiniCudaCatalogHost, planMiniCudaChatDevice } from "./miniConnectedCudaChat";
+import { hasInvalidMiniProjectionPreferences, matchesMiniCudaCatalogHost, planMiniCudaChatDevice, planTorchCudaOperations } from "./miniConnectedCudaChat";
 import { planNativeIntelMiniMetalChatDevice } from "./miniConnectedMetalChat";
 import { planMiniOptionalProjection } from "./miniOptionalProjection";
 import { isMiniVulkanProjectionDevice, planMiniVulkanProjection } from "./miniVulkanProjection";
@@ -2323,6 +2323,26 @@ export class ResourcePlanner {
     const topology = this.observedMiniProjectionTopology(signal);
     if (!topology || !matchesMiniCudaCatalogHost(topology, process.platform, process.arch)) return undefined;
     return planMiniCudaChatDevice(topology, settings, ramCeiling);
+  }
+
+  /** Price only optional operation scratch. Do not expand model or context
+   * capacity, and never wait behind a slow or unavailable discovery worker. */
+  async reviewTorchCudaOperations(plan: WorkingMemoryResourcePlan, config: BrainConfig): Promise<readonly RuntimeDeviceDeclaration[]> {
+    if (!plan.allowed || !["win32", "linux"].includes(process.platform) || !this.dependencies.connectedMiniProjectionTopology)
+      return [];
+    const mini = config.nativeArchitecture?.formatVersion === 8 || config.nativeArchitecture?.formatVersion === 9;
+    if (!mini && (config.deviceResources || plan.deviceResources)) return [];
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      let topology = this.observedMiniProjectionTopology();
+      if (!topology && this.miniProjectionDiscovery) {
+        await Promise.race([this.miniProjectionDiscovery, new Promise<void>(resolve => { timer = setTimeout(resolve, 2000); })]);
+        topology = this.observedMiniProjectionTopology();
+      }
+      if (!topology || !matchesMiniCudaCatalogHost(topology, process.platform, process.arch)) return [];
+      return planTorchCudaOperations(topology, plan.resources.systemRamBudgetBytes, mini, config.deviceResources);
+    } catch { return []; }
+    finally { if (timer !== undefined) clearTimeout(timer); }
   }
 
   private observedMiniProjectionTopology(signal?: AbortSignal): DeviceResourceTopology | undefined {

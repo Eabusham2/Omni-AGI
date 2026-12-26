@@ -159,6 +159,9 @@ const COOPERATIVE_CANCEL_METHODS = new Set([
 ]);
 /** Native work is owned until completion, Stop/cancellation or worker exit. */
 export const ENGINE_REQUEST_NO_DEADLINE = 0 as const;
+const MINI_CUDA_TRAINING_METHODS = new Set([
+  "create", "train", "ingest", "learn_action_result", "learn_tool_route_outcome", "learn_capability_pack", "teach_fact"
+]);
 const NATIVE_LONG_RUNNING_METHODS = new Set([
   "create", "load", "reload", "unload", "suspend_instance", "restore_snapshot", "update_config",
   "checkpoint", "snapshot", "export_ternary", "state", "export_state",
@@ -633,6 +636,8 @@ export interface EngineSupervisorOptions {
   appPath: string;
   /** Trusted app-wide execution policy shared by all owned workers, including forks. */
   readAccelerationEnabled?: () => Promise<boolean>;
+  /** Trusted Main callback; no wire operand can grant a GPU to a learner. */
+  issueMiniCudaTraining?: (brainId: string, storage: string) => import("./sharedResourceRegistry").MiniCudaChatGrant | undefined;
   resourcesPath?: string;
   workerPath?: string;
   pythonCommand?: string;
@@ -660,6 +665,8 @@ export interface EngineSupervisorOptions {
   /** Trusted launch choice, changed only while this brain's worker is unloaded. */
   acceleratorSdkBackend?: AcceleratorSdkBackend;
   acceleratorSdkCacheRoot?: string;
+  /** The packaged helper chooses its own fixed, verified platform-specific CUDA libraries. */
+  cudaTorchRoot?: () => Promise<string | undefined>;
   prepareAcceleratorSdk?: (
     backend: AcceleratorSdkBackend,
     signal: AbortSignal,
@@ -1242,6 +1249,10 @@ export class EngineSupervisor extends EventEmitter {
     // it cannot launch, try the bundled worker without advertising its SDK.
     if (preferredLocalRuntime) candidates.push({ candidate: { command: configured!, prefix: [] }, direct: false });
     if (packagedExecutable && existsSync(packagedExecutable)) {
+      if (this.workerRole === "neural" && !packagedRequired && !configured && !localAccelerator && this.options.cudaTorchRoot) {
+        const root = await this.options.cudaTorchRoot();
+        if (root && !this.stopping) candidates.push({ candidate: { command: packagedExecutable, prefix: ["--use-cuda-torch", root] }, direct: true });
+      }
       candidates.push({ candidate: { command: packagedExecutable, prefix: [] }, direct: true });
     }
     if (!preferredLocalRuntime && !packagedRequired && configured && worker) {
@@ -2126,6 +2137,16 @@ export class EngineSupervisor extends EventEmitter {
     }
     let actualWriteStarted = false;
     let retireMiniProjection: ((outcome: "not-written" | "terminal" | "worker-closed") => void) | undefined;
+    const retainProjection = (grant: import("./sharedResourceRegistry").MiniChatDeviceGrant, label: string) => {
+      retireMiniProjection = outcome => {
+        try {
+          if (grant.settle(outcome)) this.miniProjectionChatRetirements.delete(child);
+        } catch (error) {
+          this.emit("diagnostic", `Mini ${label} retirement remains held: ${messageFromError(error)}`);
+        }
+      };
+      this.miniProjectionChatRetirements.set(child, () => retireMiniProjection?.("worker-closed"));
+    };
     // The ordinary request's existing preference snapshot is final. A
     // missing/unreadable setting cannot publish optional device authority.
     const cuda = miniProjectionChat?.beforeMiniCudaChat !== undefined;
@@ -2160,16 +2181,7 @@ export class EngineSupervisor extends EventEmitter {
       const grant = await projection(Object.freeze({ brainId: owner as string, storageDirectory: storage as string,
         workerPid: pid!, requestId: id, requireCurrent,
         ...(cudaCandidateReady ? { cudaCandidateReady: true as const } : {}) }));
-      if (grant) {
-        retireMiniProjection = outcome => {
-          try {
-            if (grant.settle(outcome)) this.miniProjectionChatRetirements.delete(child);
-          } catch (error) {
-            this.emit("diagnostic", `Connected Mini ${label} retirement remains held: ${messageFromError(error)}`);
-          }
-        };
-        this.miniProjectionChatRetirements.set(child, () => retireMiniProjection?.("worker-closed"));
-      }
+      if (grant) retainProjection(grant, label);
       try { requireCurrent(); }
       catch (error) { retireMiniProjection?.("not-written"); throw error; }
     }
@@ -2190,6 +2202,25 @@ export class EngineSupervisor extends EventEmitter {
         const { owner } = authority;
         this.requireRetainedMiniObservationChild(owner, method === "start_observation");
         if (method === "start_observation") owner.requireRegistration(); // after asynchronous policy reads, at the write
+      }
+    }
+    const activeTraining = this.activeRequest;
+    if (acceleration && this.options.readAccelerationEnabled && this.options.issueMiniCudaTraining &&
+        !control && !miniConnectedWork && !miniProjectionChat && !retainedMiniMetadata &&
+        MINI_CUDA_TRAINING_METHODS.has(method) && this.workerRole === "neural" &&
+        this.options.memoryOwnerMode === "brain-worker-family" && typeof params.brainId === "string" &&
+        params.brainId === this.options.memoryOwnerBrainId && typeof params.storagePath === "string" &&
+        isAbsolute(params.storagePath) && !Object.hasOwn(params, "storage_path") &&
+        activeTraining?.method === method && activeTraining.brainId === params.brainId && activeTraining.dispatched &&
+        !this.instanceDispatchHeld(activeTraining) && this.child === child && !child.killed && child.exitCode === null &&
+        child.stdin.writable && !signal?.aborted && !this.miniProjectionChatRetirements.has(child) &&
+        (this.miniSoloCudaChatReadyWorkers.has(child) || this.miniCudaChatReadyWorkers.has(child))) {
+      try {
+        const grant = this.options.issueMiniCudaTraining(params.brainId, params.storagePath);
+        if (grant) retainProjection(grant, "CUDA training");
+      } catch (error) {
+        // A contended or expired optional GPU cannot suppress admitted CPU work.
+        this.emit("diagnostic", `Mini CUDA training unavailable; retaining CPU: ${messageFromError(error)}`);
       }
     }
     return new Promise((resolveRequest, rejectRequest) => {

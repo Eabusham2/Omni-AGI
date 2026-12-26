@@ -163,6 +163,22 @@ operator. Neural capture updates the test instance.
    microphone-use indicator clears. Record the app version, OS and worker
    architecture, and outcomes; do not retain or share audio.
 
+### CUDA PyTorch in standard Windows and Linux desktop packages
+
+Both worker builders include the CUDA bootstrap and SHA-256-pinned wheel inventory,
+then run the frozen executable with `--check-cuda-package`. This checks the target
+and manifest without needing a GPU, downloading libraries or running a model.
+The self-contained CPU worker remains the first-run and offline fallback.
+The complete upstream CUDA Torch wheel and Linux NVIDIA/Triton dependencies are
+installed in a separate application cache on eligible NVIDIA hosts, not duplicated
+inside each installer or published as oversized GitHub assets.
+
+Windows x64 and Linux x64/ARM64 use Torch 2.10.0+cu128. The Windows ARM64 recipe
+uses NVIDIA's native Torch 2.14.0+cu134 distribution and needs compatible vendor
+libraries. When the driver identifies integrated CUDA memory, retain the direct
+Mini route instead of treating shared memory as independent VRAM. Custom Python
+environments and packaged-worker-only release checks do not trigger automatic setup.
+
 ### Mini CUDA in standard Windows and Linux desktop packages
 
 The normal Windows x64 and Linux x64/ARM64 CI and stable-release jobs build a
@@ -173,7 +189,7 @@ For Windows ARM64, the same native ARM64 source job compiles the RTX Spark
 sidecar with the hash-pinned native NVIDIA CUDA 13.4.3 components.
 RTX Spark needs a compatible NVIDIA Windows driver.
 The CUDA Runtime is linked into that library. The installer keeps the original
-CPU Torch worker; it does not bundle CUDA Torch, the toolkit, or a GPU driver.
+CPU Torch worker alongside the CUDA bootstrap; it does not install GPU drivers.
 The package carries the same sealed library and manifest in the frozen and
 source worker trees, plus the supplied NVIDIA license. The Windows ZIP and
 NSIS install, and the Linux AppImage, DEB, and tarball, must all verify these

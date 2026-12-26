@@ -13,6 +13,19 @@ for the in-place and separate-folder options.
 
 ## Acceleration
 
+On supported Windows and Linux NVIDIA systems, the normal app prepares **CUDA PyTorch**
+with Acceleration on. The first download uses about 1.9–4.2 GB of network data,
+depending on the platform. Allow additional disk space for extraction. Look under
+**Appearance → Performance** for progress. If you started work while it was downloading,
+save your work and restart the app once it says ready. A running worker is never swapped.
+
+Mini, Basic, Standard and Ultra can use CUDA for eligible training and inference
+operations within your configured resource limits. A ready runtime does not imply
+that every operation runs on the GPU. CPU-owned weights, optimizer steps, unsupported
+arithmetic and operations without enough GPU memory can stay on CPU. Shared-memory
+Spark devices keep their direct Mini chat support. Missing drivers, an offline
+first launch or a failed download leave the bundled CPU worker available.
+
 In **Appearance → Performance**, **Acceleration** is an installation-wide
 switch for optional Omni runtime speedups. It applies to local Omni chat,
 native self-forks, and eligible Best Work execution. It keeps your existing

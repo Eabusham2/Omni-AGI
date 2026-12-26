@@ -1198,8 +1198,8 @@ class _Controller:
 
     def _identity(self, manager, *, remember=True):
         topology = manager.topology()
-        resolve = getattr(manager, "effective_allocations", None)
-        choices = resolve(observed_topology=topology) if callable(resolve) else manager.settings.get("allocations", ())
+        from .native_auto_placement import projection_allocations
+        choices = projection_allocations(manager, topology)
         selected = [item for item in choices if item.get("enabled") is True]
         rows = {row["id"]: row for row in topology["devices"]}
         candidates = []

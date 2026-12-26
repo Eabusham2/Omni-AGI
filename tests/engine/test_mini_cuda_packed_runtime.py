@@ -91,3 +91,61 @@ def test_mini_cuda_build_check_does_not_probe_a_driver_before_allocation(monkeyp
     assert runtime._cuda_backend_available()
     monkeypatch.setattr(torch.version, "cuda", None)
     assert not runtime._cuda_backend_available()
+
+
+def test_training_table_signed_bounds_and_original_adjoints():
+    from omni_core.mini_cuda_learning import _contract, _exact_signed_sum, _GatherProduct
+
+    scales = torch.tensor([.5, 2., 2.**-10, -.25])
+    assert _exact_signed_sum(scales)
+    assert not _exact_signed_sum(torch.tensor([1., 2.**-24]))
+    left = (torch.tensor([[1., 1., -1., 1.], [-1., 1., 1., -1.]]) * scales).requires_grad_()
+    right = torch.tensor([[-1., 1., 1.], [1., 1., -1.], [-1., -1., 1.], [1., -1., -1.]], requires_grad=True)
+    with torch.no_grad():
+        product = _contract(left, right, 1)
+    result = _GatherProduct.apply(left, right, product)
+    stock = left @ right
+    gradient = torch.tensor([[1., -.5, 2.], [3., .1, 0.]])
+    assert torch.equal(result.view(torch.int32), stock.view(torch.int32))
+    actual = torch.autograd.grad(result, (left, right), gradient)
+    expected = torch.autograd.grad(stock, (left, right), gradient)
+    assert all(torch.equal(a.view(torch.int32), b.view(torch.int32)) for a, b in zip(actual, expected))
+
+
+def test_training_cuda_never_probes_driver_when_off_or_ungranted(monkeypatch):
+    from omni_core.mini_cuda_learning import qat_signed_product
+    monkeypatch.setattr(torch.version, "cuda", "12.8")
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: pytest.fail("unowned driver probe"))
+    for accelerated in (False, True):
+        with acceleration_scope(accelerated):
+            result = qat_signed_product(object(), torch.ones(2, 4), torch.ones(4, 3), latent=torch.ones(4))
+            assert torch.equal(result, torch.full((2, 3), 4.))
+
+
+def test_training_signed_contraction_exact_grid_and_fallback(monkeypatch):
+    from omni_core import mini_cuda_learning as training
+
+    calls = []
+    class Window:
+        def keep(self, value):
+            return value
+
+    def cpu_operator_fixture(_payer, amount, operation):
+        calls.append(amount)
+        with torch.no_grad():
+            return operation(Window(), "cpu")
+
+    monkeypatch.setattr(training, "_run", cpu_operator_fixture)
+    monkeypatch.setattr(torch.version, "cuda", "12.8")
+    left = torch.arange(128 * 16, dtype=torch.float32).reshape(1, 128, 16).remainder(8).requires_grad_()
+    factor = torch.arange(64 * 16, dtype=torch.float32).reshape(64, 16).remainder(3).sign().mul_(2).sub_(1).requires_grad_()
+    result = training.qat_signed_product(object(), left, factor.T)
+    expected = left @ factor.T
+    assert torch.equal(result.view(torch.int32), expected.view(torch.int32)) and len(calls) == 1
+    error = torch.linspace(-.5, .5, expected.numel()).reshape_as(expected)
+    for a, b in zip(torch.autograd.grad(result, (left, factor), error), torch.autograd.grad(expected, (left, factor), error)):
+        assert torch.equal(a.view(torch.int32), b.view(torch.int32))
+    with torch.no_grad():
+        left[0, -1, -1] = 2.**-24
+    assert torch.equal(training.qat_signed_product(object(), left, factor.T), left @ factor.T)
+    assert len(calls) == 1

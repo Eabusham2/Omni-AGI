@@ -106,7 +106,7 @@ class MiniNativeLinear(torch.nn.Module):
             scratch = 32 * (factor_elements + samples * (self.in_features + self.out_features + ranks)) + 4096
             from .mini_training_spill import mini_qat_operation
             with mini_qat_operation(self._pager, reservations, scratch, "Mini QAT graph admission"):
-                return littlebit_linear(activity, state)
+                return littlebit_linear(activity, state, _payer=self._pager.shared_resource_policy if acceleration_enabled() else None)
         if self.training or torch.is_grad_enabled():
             raise RuntimeError("Mini gradients require an explicit learning scope; inference needs eval/no_grad")
         leading, samples = _inference_geometry(activity, self.in_features)

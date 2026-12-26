@@ -50,6 +50,6 @@ export function BrainArchitectureSelector({ value, disabled, onChange, miniBpw =
       })}
     </div>
     <p>Auto configures resources within this choice. These are design choices, not intelligence ratings.</p>
-    {value === "mini" ? <p className="builder-note" role="status">Mini keeps its learned state on CPU and uses the primary storage pool. Acceleration can use compatible hardware for chat.</p> : null}
+    {value === "mini" ? <p className="builder-note" role="status">Mini keeps its learned state on CPU and uses the primary storage pool. Acceleration can use compatible hardware for chat and training.</p> : null}
   </section>;
 }

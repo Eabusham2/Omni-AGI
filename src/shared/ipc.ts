@@ -106,6 +106,7 @@ export const IPC = {
     touchBarAction: "omni:window:touch-bar-action"
   },
   appSettings: {
+    cudaStatus: "omni:app-settings:cuda-status",
     get: "omni:app-settings:get", initializeLegacy: "omni:app-settings:initialize-legacy",
     update: "omni:app-settings:update", changed: "omni:app-settings:changed", domainChanged: "omni:app-settings:domain-changed",
     interfaceCommand: "omni:app-settings:interface-command"

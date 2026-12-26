@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { matchesMiniCudaCatalogHost, miniConnectedCudaCandidateReady, miniSoloCudaCandidateReady, planMiniCudaChatDevice } from "../src/main/miniConnectedCudaChat";
+import { matchesMiniCudaCatalogHost, miniConnectedCudaCandidateReady, miniSoloCudaCandidateReady, planMiniCudaChatDevice, planTorchCudaOperations } from "../src/main/miniConnectedCudaChat";
 import { planDeviceResources } from "../src/main/deviceResourcePlan";
 import { deviceTensorTransportSupported, retainedDeviceStorageSupported, type DeviceResourceTopology } from "../src/shared/deviceResources";
 
@@ -7,6 +7,25 @@ describe("Mini CUDA startup capabilities", () => {
   const v9 = { artifactPresent: true, format: "omni-mini-connected-cuda-chat-candidate", version: 1 };
   const v8 = { artifactPresent: true, format: "omni-mini-solo-cuda-chat-candidate", version: 1 };
   const base = { ready: true, worker: "python" };
+
+  it("prices dedicated Torch CUDA operations for default and selected RCC without treating a chat sidecar as Torch", () => {
+    const id = "cuda:GPU-00000000-0000-0000-0000-00000000000a", total = 4 * 1024 ** 3;
+    const topology: DeviceResourceTopology = { format: "omni-device-resource-topology", version: 1,
+      measuredAt: new Date().toISOString(), platform: "Linux", architecture: "x86_64", devices: [{
+        id, label: "NVIDIA CUDA 0", memoryGroupId: id, backend: "cuda", kind: "gpu", executionDevice: "cuda:0",
+        unifiedMemory: false, tensorStorageSupported: true, allocatorLimitSupported: true, nativeComputeSupported: false,
+        totalBytes: total, availableBytes: total / 2, allocatedBytes: 0, reservedBytes: 0,
+      }], measurementRequested: false, neuralModelConstructed: false, links: [], warnings: [] };
+    const settings = { version: 1 as const, allowStorageSpill: false, autoIncreaseStorage: false, storageDirectories: [],
+      allocations: [{ deviceId: id, enabled: false, mode: "manual" as const, percent: 20, autoIncrease: false }] };
+    expect(planTorchCudaOperations(topology, total, false)[0]?.ceilingBytes).toBe(total / 2);
+    expect(planTorchCudaOperations(topology, total, true, settings)).toEqual([]);
+    settings.allocations[0]!.enabled = true;
+    expect(planTorchCudaOperations(topology, total, true, settings)[0]?.ceilingBytes).toBe(Math.floor((total - Math.floor(total / 10)) / 5));
+    topology.devices[0]!.tensorStorageSupported = false;
+    expect(planTorchCudaOperations(topology, total, true)).toEqual([]);
+    expect(planTorchCudaOperations(topology, total, false)).toEqual([]);
+  });
 
   it("requires the correct separate declaration for the existing loaded brain tier", () => {
     expect(miniConnectedCudaCandidateReady({ ...base, miniConnectedCudaChat: v9 })).toBe(true);

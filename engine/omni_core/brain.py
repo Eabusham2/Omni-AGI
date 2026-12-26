@@ -560,20 +560,11 @@ class AdaptiveBrain:
         self._cooperative_standard_owner = not basic_native and not ultra_native and not mini_native
         self._cooperative_basic_owner = basic_native
         self._cooperative_ultra_owner = ultra_native
-        if shared_parent_policy is None:
-            self.resource_policy._cooperative_basic_projection_auto = (basic_native
-                and config.device.lower() == "auto" and config.device_resource_settings is not None
-                and ((config.device_resource_settings or {}).get("regionalExecution") or {}).get("enabled") is not True)
-            self.resource_policy._cooperative_ultra_projection_auto = (ultra_native
-                and config.device.lower() == "auto" and config.device_resource_settings is not None
-                and ((config.device_resource_settings or {}).get("regionalExecution") or {}).get("enabled") is not True)
-            # This records Auto intent, not arithmetic authority. Stable IDs
-            # need not have backend prefixes; the dispatcher resolves current
-            # topology, exact execution devices, grants and per-op receipts.
-            self.resource_policy._cooperative_projection_auto = (self._cooperative_standard_owner
-                and config.device.lower() == "auto"
-                and config.device_resource_settings is not None
-                and ((config.device_resource_settings or {}).get("regionalExecution") or {}).get("enabled") is not True)
+        if shared_parent_policy is None or basic_native:
+            # Basic's cold/connected constructor owns the policy it supplied.
+            # Nested Ultra sources must never overwrite their parent's routing.
+            from .native_auto_placement import configure_projection_routing
+            configure_projection_routing(self, torch)
         self.state_store = (_basic_connected_plan.store if basic_connected else
             _basic_restore_plan.store if basic_native and _loading_checkpoint else MutableStateStore(
             self.engine_path / "state", self.brain_id, self.resource_policy
@@ -1650,6 +1641,10 @@ class AdaptiveBrain:
                 from .mini_linear_acceleration import prepare_mini_cpu_acceleration
                 reply["miniAcceleration"] = prepare_mini_cpu_acceleration(self.decoder)
             return reply
+        if (reviewed_target is None and acceleration_enabled()
+                and getattr(self.resource_policy, "_cooperative_cuda_probe_pending", False)):
+            from .native_auto_placement import configure_projection_routing
+            configure_projection_routing(self, torch)
         if native.get("formatVersion") in (6, 7):
             from .basic_optional_execution import basic_projection_device, require_basic_native_target
             current = basic_projection_device(self.resource_policy)
@@ -1997,6 +1992,8 @@ class AdaptiveBrain:
         designated_pool = max(0, int(self.config.storage_pool_bytes or 0))
         context_allowance = self.config.working_attention_scratch_budget_bytes
         device_manager = getattr(self.resource_policy, "device_resources", None)
+        if getattr(device_manager, "_projection_only_settings", False):
+            device_manager = None  # CUDA scratch is not new retained-context capacity.
         drive_settings = device_manager.settings if device_manager is not None else None
         retained_pools = []
         if (not _mini_before_install and not mini_resident and device_manager is not None
@@ -27564,16 +27561,8 @@ class AdaptiveBrain:
             )
             from .developmental_growth_allocation import uses_developmental_allocation_lock
             self.resource_policy._developmental_allocation_enabled = uses_developmental_allocation_lock(self.config)
-            self.resource_policy._cooperative_projection_auto = (getattr(self, "_cooperative_standard_owner", False)
-                and self.config.device.lower() == "auto"
-                and self.config.device_resource_settings is not None
-                and ((self.config.device_resource_settings or {}).get("regionalExecution") or {}).get("enabled") is not True)
-            self.resource_policy._cooperative_basic_projection_auto = (getattr(self, "_cooperative_basic_owner", False)
-                and self.config.device.lower() == "auto" and self.config.device_resource_settings is not None
-                and ((self.config.device_resource_settings or {}).get("regionalExecution") or {}).get("enabled") is not True)
-            self.resource_policy._cooperative_ultra_projection_auto = (getattr(self, "_cooperative_ultra_owner", False)
-                and self.config.device.lower() == "auto" and self.config.device_resource_settings is not None
-                and ((self.config.device_resource_settings or {}).get("regionalExecution") or {}).get("enabled") is not True)
+            from .native_auto_placement import configure_projection_routing
+            configure_projection_routing(self, torch)
             self.state_store.policy = self.resource_policy
             self.replay.policy = self.resource_policy
             self.paged_working_memory.policy = self.resource_policy

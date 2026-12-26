@@ -5,13 +5,15 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from omni_core.device_resources import (
     DeviceResourceAdmissionError, DeviceResourceManager,
     device_resource_budgets, effective_device_allocations, validate_device_resource_settings,
 )
 from omni_core.offload import GIB, MIB, ResourcePolicy, ResourceReading
+from omni_core.acceleration import acceleration_scope
+from omni_core.native_auto_placement import configure_projection_routing, projection_allocations
 
 
 def settings(*allocations, **changes):
@@ -58,6 +60,57 @@ class DeviceResourceTests(unittest.TestCase):
         manager = DeviceResourceManager(selected or settings(), policy=None, torch_module=device_torch,
             topology_provider=lambda: copy.deepcopy(observed or topology()))
         return manager, device_torch
+
+    def test_managed_cpu_home_can_consider_only_authorized_cuda_projections(self):
+        observed = topology()
+        observed["devices"][1].update(tensorStorageSupported=True, nativeComputeSupported=False)
+        torch = fake_torch()
+        torch.version = SimpleNamespace(cuda="12.8")
+        torch.cuda.is_available = Mock(return_value=True)
+        grant = {"device_id": "cuda:fixture", "execution_device": "cuda:0",
+                 "memory_group_id": "cuda:fixture", "ceiling": GIB}
+        for kind, flag in (("standard", "_cooperative_projection_auto"),
+                           ("basic", "_cooperative_basic_projection_auto"),
+                           ("ultra", "_cooperative_ultra_projection_auto")):
+            with self.subTest(kind=kind):
+                ledger = SimpleNamespace(process_device_grants=Mock(return_value=[grant]))
+                policy = SimpleNamespace(device_resources=None, _trusted_memory_actor="owner",
+                    shared_resource_owner_id="owner", shared_ledger=ledger)
+                config = SimpleNamespace(device="cpu", device_resource_settings=None)
+                brain = SimpleNamespace(resource_policy=policy, config=config)
+                setattr(brain, "_cooperative_" + kind + "_owner", True)
+                with acceleration_scope(False):
+                    configure_projection_routing(brain, torch)
+                self.assertFalse(getattr(policy, flag))
+                ledger.process_device_grants.assert_not_called()
+                with patch.object(DeviceResourceManager, "topology", return_value=observed):
+                    configure_projection_routing(brain, torch)
+                self.assertTrue(getattr(policy, flag))
+                self.assertTrue(policy.device_resources._projection_only_settings)
+                self.assertEqual(config.device, "cpu")
+                self.assertIsNone(config.device_resource_settings)
+                self.assertEqual([row["deviceId"] for row in projection_allocations(policy.device_resources, observed)],
+                                 ["cuda:fixture"])
+                swapped = copy.deepcopy(observed)
+                swapped["devices"][1]["executionDevice"] = "cuda:1"
+                self.assertEqual(projection_allocations(policy.device_resources, swapped), [])
+                torch.cuda.set_per_process_memory_fraction.assert_not_called()
+
+    def test_cuda_candidate_requires_enabled_rcc_and_matching_process_grant(self):
+        row = topology()
+        row["devices"][1].update(tensorStorageSupported=True)
+        grant = {"device_id": "cuda:fixture", "execution_device": "cuda:0",
+                 "memory_group_id": "cuda:fixture", "ceiling": GIB}
+        for enabled, grants in ((False, [grant]), (True, []), (True, [dict(grant, memory_group_id="other")]),
+                               (True, [dict(grant, ceiling=0)])):
+            manager, torch = self.manager(settings(allocation("cuda:fixture", enabled=enabled)), row)
+            torch.version = SimpleNamespace(cuda="12.8")
+            torch.cuda.is_available = Mock(return_value=True)
+            policy = SimpleNamespace(device_resources=manager, _trusted_memory_actor="owner",
+                shared_resource_owner_id="owner", shared_ledger=SimpleNamespace(process_device_grants=lambda owner: grants))
+            config = SimpleNamespace(device="cpu", device_resource_settings=manager.settings)
+            configure_projection_routing(SimpleNamespace(config=config, resource_policy=policy, _cooperative_basic_owner=True), torch)
+            self.assertFalse(policy._cooperative_basic_projection_auto)
 
     def test_settings_are_exact_and_reject_unsafe_values(self):
         valid = settings(allocation("ram:system", percent=30))

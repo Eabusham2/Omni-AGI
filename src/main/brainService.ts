@@ -7002,7 +7002,7 @@ export class BrainService {
     readonly resourcePlanner?: ResourcePlanner,
     readonly mediaArtifacts?: MediaArtifactRegistry,
     readonly sharedResources?: SharedResourceRegistry,
-    readAccelerationEnabled?: () => Promise<boolean>,
+    private readonly readAccelerationEnabled?: () => Promise<boolean>,
     private readonly sftDirectory?: string
   ) {
     this.repository.configureUltraPortability({ request: (method, params, timeoutMs, signal) =>
@@ -8011,6 +8011,15 @@ export class BrainService {
     if (miniRamIncrease && (!this.sharedResources || !this.engine.independentBrainWorkers))
       throw new Error("Mini RAM auto-increase needs its current managed Worker and shared resource grant.");
     if (!this.sharedResources) return undefined;
+    const mini = config.nativeArchitecture?.formatVersion === 8 || config.nativeArchitecture?.formatVersion === 9;
+    const connected = this.connectedMiniReviews.get(plan);
+    const reviewCuda = this.engine.independentBrainWorkers && !preserveExistingDevices && this.resourcePlanner?.reviewTorchCudaOperations &&
+      (mini ? !this.usesMiniPrimaryKv(config) && !connected?.regionalProjection && !connected?.cudaProjectionCohort &&
+        !config.deviceResources?.allowStorageSpill : !config.deviceResources && !plan.deviceResources);
+    const cudaOperations = reviewCuda && ["win32", "linux"].includes(process.platform) &&
+      await this.readAccelerationEnabled?.().catch(() => false) === true
+      ? await this.resourcePlanner!.reviewTorchCudaOperations(plan, config) : [];
+    requireCurrent?.();
     let selection: SharedRamSelection;
     const admission = this.connectedMiniReviews.has(plan)
       ? this.resourcePlanner!.runtimeRamAdmissionForPlan(plan, config.storagePoolBytes)
@@ -8028,7 +8037,7 @@ export class BrainService {
     }
     selected?.(selection);
     const ultra = String(config.nativeArchitecture?.hardwareTier ?? plan.nativeArchitecture?.hardwareTier ?? plan.architecture?.hardwareTier ?? "") === "ultra-workstation";
-    if (preserveExistingDevices || ultra || plan.deviceResources !== undefined) {
+    if (preserveExistingDevices || ultra || plan.deviceResources !== undefined || !mini && cudaOperations.length) {
       try {
         if (preserveExistingDevices) {
           if (ultra && !selection.previousDevices?.length) throw new Error("Reply RAM recovery requires its existing Ultra device declarations.");
@@ -8038,13 +8047,15 @@ export class BrainService {
           })));
         } else {
           if (!this.resourcePlanner) throw new Error("Device admission requires its main-owned resource planner.");
-          this.sharedResources.declareActiveRuntimeDevices(selection, this.resourcePlanner.runtimeDeviceDeclarations(plan));
+          this.sharedResources.declareActiveRuntimeDevices(selection, !mini && cudaOperations.length
+            ? cudaOperations : this.resourcePlanner.runtimeDeviceDeclarations(plan));
         }
       } catch (error) {
         this.sharedResources.rollbackSelection(selection);
         throw error;
       }
     }
+    if (mini && cudaOperations[0]) this.sharedResources.prepareMiniCudaTraining(selection, cudaOperations[0]);
     return selection;
   }
 

@@ -88,8 +88,8 @@ class UltraOperatorRouter:
         topology = manager.topology()
         explicit = manager.settings.get("allocations", ())
         declared = {item["deviceId"] for item in explicit}
-        resolve = getattr(manager, "effective_allocations", None)
-        choices = resolve(observed_topology=topology) if callable(resolve) else explicit
+        from .native_auto_placement import projection_allocations
+        choices = projection_allocations(manager, topology)
         enabled = {item["deviceId"] for item in choices if item.get("enabled") is True}
         rows, frames, pending = {}, [], []
         for row in topology["devices"]:

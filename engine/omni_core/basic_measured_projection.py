@@ -89,9 +89,8 @@ def _warm_basic_best_work_source_current(source, owner):
 
 def _selected_projection_rows(manager):
     topology = manager.topology()
-    resolve = getattr(manager, "effective_allocations", None)
-    selections = (resolve(observed_topology=topology) if callable(resolve)
-        else manager.settings.get("allocations", ()))
+    from .native_auto_placement import projection_allocations
+    selections = projection_allocations(manager, topology)
     rows = {row["id"]: row for row in topology["devices"]}
     for selection in selections:
         if selection.get("enabled") is True:

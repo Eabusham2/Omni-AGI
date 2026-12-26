@@ -126,6 +126,7 @@ fi
   --add-data "${REPO_ROOT}/engine/omni_core/kernels:omni_core/kernels" \
   --add-data "${REPO_ROOT}/engine/omni_core/metal_compile_mode.py:omni_core" \
   --add-data "${REPO_ROOT}/engine/cache_auth_bootstrap.py:." \
+  --add-data "${REPO_ROOT}/engine/cuda-torch-wheels.json:." \
   --add-data "${REPO_ROOT}/engine/omni_core/persistent_cache_auth.py:omni_core" \
   --add-data "${REPO_ROOT}/engine/omni_core/authenticated_prefix_index.py:omni_core" \
   --add-data "${REPO_ROOT}/engine/omni_core/ultra_workstation_readiness.json:omni_core" \
@@ -191,6 +192,10 @@ EXECUTABLE="${DIST_ROOT}/omni-engine/omni-engine"
 if [[ ! -x "${EXECUTABLE}" ]]; then
   echo "Engine packaging completed without producing executable ${EXECUTABLE}" >&2
   exit 1
+fi
+
+if [[ "${HOST_PLATFORM}" == "linux" ]]; then
+  "${EXECUTABLE}" --check-cuda-package
 fi
 
 # PyInstaller's analysis cache can be larger than the worker itself. Native

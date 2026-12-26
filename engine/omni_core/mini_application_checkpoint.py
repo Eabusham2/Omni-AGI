@@ -24,7 +24,7 @@ _EXECUTION_SOURCES = (
     "mini_native_host.py", "mini_native_host_checkpoint.py", "mini_native_kernel.py", "mini_native_linear.py",
     "mini_native_liquid.py", "mini_native_modalities.py", "mini_native_router.py", "mini_native_tables.py",
     "mini_paged_owner.py", "mini_paged_vector.py", "mini_parameter_diagnostics.py", "mini_projection_abi.py",
-    "mini_training_spill.py", "mini_build_training_spill_authority.py",
+    "mini_training_spill.py", "mini_build_training_spill_authority.py", "mini_cuda_learning.py",
     "mini_projection_birth.py", "mini_router_learning.py",
     "mini_substrate.py", "mini_substrate_checkpoint.py", "kernels/mini_littlebit.cpp",
 )

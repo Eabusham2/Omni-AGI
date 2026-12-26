@@ -113,15 +113,19 @@ def _path_scales(path, scale_group=1):
                for values in (path.h, path.g)), _fake_quantized_scale(path.l))
 
 
-def _apply_path(x: torch.Tensor, path: MiniQATPath, alpha: float, scale_group=1) -> torch.Tensor:
+def _apply_path(x: torch.Tensor, path: MiniQATPath, alpha: float, scale_group=1, payer=None) -> torch.Tensor:
     v = _smooth_sign(path.v, alpha)
     u = _smooth_sign(path.u, alpha)
     h, g, latent = _path_scales(path, scale_group)
+    if payer is not None and torch.version.cuda and not torch.version.hip:
+        from .mini_cuda_learning import qat_signed_product
+        inner = qat_signed_product(payer, x * g, v.T)
+        return qat_signed_product(payer, inner * latent, u.T) * h
     return ((((x * g) @ v.T) * latent) @ u.T) * h
 
 
 def littlebit_linear(
-    x: torch.Tensor, state: MiniQATLinear, *, alpha: float = 100.0,
+    x: torch.Tensor, state: MiniQATLinear, *, alpha: float = 100.0, _payer=None,
 ) -> torch.Tensor:
     """Apply hard signs in two contractions per path, with SmoothSign gradients."""
     path = state.primary
@@ -131,9 +135,9 @@ def littlebit_linear(
         raise ValueError("LittleBit input dtype and device must match its factors")
     if not math.isfinite(alpha) or alpha <= 0:
         raise ValueError("SmoothSign alpha must be finite and positive")
-    y = _apply_path(x, path, alpha, state.scale_group)
+    y = _apply_path(x, path, alpha, state.scale_group, _payer)
     if state.residual is not None:
-        y = y + _apply_path(x, state.residual, alpha)
+        y = y + _apply_path(x, state.residual, alpha, payer=_payer)
     if state.bias is not None:
         y = y + _fake_quantized_scale(state.bias)
     return y
